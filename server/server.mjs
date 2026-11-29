@@ -17,6 +17,7 @@ import { extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { createBotApi } from "./bot-api.mjs";
 import { createWidgetApi } from "./widget-api.mjs";
+import { createProfileBackgrounds } from "./profile-backgrounds.mjs";
 import {
   CapacityError,
   ConcurrencyGate,
@@ -796,6 +797,7 @@ async function handleApi(request, response, pathname) {
 
     json(response, 200, {
       admitted: true,
+      backgroundToken: botApi.issueBackgroundAdmission(room),
       eventsToken: botApi.issueAdmission(room, body.displayName?.trim() ?? ""),
       widgetToken: widgetApi.enabled ? botApi.issueWidgetAdmission(room,body.displayName?.trim()??'') : null,
       jitsiToken: issueJitsiToken(room, body.displayName?.trim() ?? ""),
@@ -993,6 +995,12 @@ async function handleStatic(request, response, pathname) {
 }
 
 await loadRooms();
+const profileBackgrounds = await createProfileBackgrounds({
+  directory: join(dataRoot, "profile-backgrounds"),
+  getRoom: code => rooms.get(code),
+  verifyAdmission: botApi.verifyBackgroundAdmission,
+  json,
+});
 
 const server = createServer(async (request, response) => {
   try {
@@ -1025,6 +1033,7 @@ const server = createServer(async (request, response) => {
 
     if (await botApi.handle(request, response, url)) return;
     if (await widgetApi.handle(request, response, url)) return;
+    if (await profileBackgrounds.handle(request, response, url.pathname)) return;
 
     if (await handleApi(request, response, url.pathname)) {
       return;
@@ -1061,6 +1070,9 @@ const cleanupTimer = setInterval(() => {
       console.error(`Expired rooms could not be persisted: ${error.message}`);
     });
   }
+  void profileBackgrounds.prune().catch((error) => {
+    console.error("Expired profile backgrounds could not be removed:", error.message);
+  });
 }, Math.min(roomTtlMs, 60 * 60 * 1_000));
 
 cleanupTimer.unref();

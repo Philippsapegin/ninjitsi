@@ -1151,13 +1151,12 @@ try {
   );
 
   await remoteVideoBackground.waitFor({ timeout: 30_000 });
-  if (
-    !(await remoteVideoBackground.getAttribute("src"))?.startsWith(
-      "data:image/png",
-    )
-  ) {
-    throw new Error("Удалённый видеофон повреждён или сменил формат");
-  }
+  await remoteVideoBackground.evaluate(async image => {
+    await image.decode();
+    if (image.naturalWidth !== 640 || image.naturalHeight !== 360) {
+      throw new Error("Удалённый видеофон повреждён или сменил размер");
+    }
+  });
 
   const desktopViewport = page.viewportSize();
   await page.setViewportSize({ width: 390, height: 844 });

@@ -19,6 +19,7 @@ interface CreateRoomResponse extends RoomResponse {
 
 interface RoomAdmissionResponse extends RoomResponse {
   admitted: true;
+  backgroundToken?: string | null;
   jitsiToken: string | null;
   eventsToken?: string | null;
   widgetToken?: string | null;

@@ -18,6 +18,7 @@ import {
 import { isNoiseSuppressionSupported } from "./noiseSuppression";
 import { createLocalTrack, isMediaPermissionError } from "./mediaDevices";
 import { CameraOperations } from "./cameraOperations";
+import { PROFILE_BACKGROUND_ASSET_PROPERTY, RoomProfileBackgrounds } from "./profileBackgrounds";
 import {
   applyReceiveVideoPolicy,
   CAMERA_OFF_PROPERTY,
@@ -42,6 +43,7 @@ import type {
 
 export interface JoinOptions {
   avatarDataUrl: string;
+  backgroundToken?: string | null;
   displayName: string;
   isCreator: boolean;
   jitsiToken?: string | null;
@@ -874,6 +876,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
   const localTileColorRef = useRef(DEFAULT_PROFILE_TILE_COLOR);
   const localVideoBackgroundDataRef = useRef("");
   const localVideoBackgroundRevisionRef = useRef("");
+  const profileBackgroundsRef = useRef<RoomProfileBackgrounds | null>(null);
   const videoBackgroundEnabledRef = useRef(false);
   const videoBackgroundChannelOpenRef = useRef(false);
   const dominantSpeakerRef = useRef<string | null>(null);
@@ -1102,6 +1105,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
     const localVideo = pickPreferredVideo(localTracks.filter(track => !desktopRemovalRef.current.has(track)));
     const localAudio = localTracks.find((track) => track.getType() === "audio");
     watchLocalAudioLevel(localAudio);
+    const profileBackgrounds = profileBackgroundsRef.current;
+    const activeBackgrounds = new Set<string>();
     const remote = currentParticipantSessions(conference.getParticipants(), participantSessionsRef.current)
       .filter((participant) => !participant.isHidden?.())
       .map<ParticipantView>((participant) => {
@@ -1129,6 +1134,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
         const receivedBackground = remoteVideoBackgroundsRef.current.get(
           participant.getId(),
         );
+        const hostedBackground = videoBackgroundEnabled
+          ? profileBackgrounds?.get(participant.getProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY), activeBackgrounds)
+          : undefined;
         const isScreenSharing = videoTrack?.getVideoType?.() === "desktop";
         const cameraOff = participant.getProperty?.(CAMERA_OFF_PROPERTY);
         const microphoneMuted = participant.getProperty?.(MICROPHONE_MUTED_PROPERTY);
@@ -1154,11 +1162,11 @@ export function useJitsiConference(roomName: string): ConferenceController {
             participant.getProperty?.(TILE_COLOR_PROPERTY),
           ),
           videoBackgroundEnabled,
-          videoBackgroundUrl:
+          videoBackgroundUrl: hostedBackground ?? (
             videoBackgroundEnabled &&
             receivedBackground?.revision === videoBackgroundRevision
               ? receivedBackground.dataUrl
-              : undefined,
+              : undefined),
           videoMuted: isScreenSharing
             ? videoTrack.isMuted()
             : isCameraOff(videoTrack, cameraOff === "true" ||
@@ -1166,6 +1174,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
           videoTrack,
         };
       });
+    profileBackgrounds?.retain(activeBackgrounds);
 
     const localMicrophone = localAudio?.getTrack?.();
     if (pushToTalkModeRef.current && localMicrophone?.readyState === "live") {
@@ -1235,6 +1244,56 @@ export function useJitsiConference(roomName: string): ConferenceController {
     syncParticipants();
     queueMicrotask(syncParticipants);
   }, [syncParticipants]);
+
+  const publishHostedBackground = useCallback(async (conference: JitsiConferenceLike) => {
+    const backgrounds = profileBackgroundsRef.current;
+    if (!backgrounds || !videoBackgroundEnabledRef.current) return;
+    try {
+      const asset = await backgrounds.publish(localVideoBackgroundDataRef.current);
+      if (conferenceRef.current !== conference || profileBackgroundsRef.current !== backgrounds) return;
+      if (asset) {
+        conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY, asset);
+      } else {
+        throw new Error("Missing profile background asset");
+      }
+    } catch {
+      if (conferenceRef.current === conference && profileBackgroundsRef.current === backgrounds &&
+          videoBackgroundEnabledRef.current) {
+        setError(ui(
+          "The video background could not be sent to the meeting.",
+          "Не удалось отправить видеофон участникам встречи.",
+        ));
+      }
+    }
+  }, []);
+
+  const publishLegacyBackground = useCallback(async (
+    conference: JitsiConferenceLike,
+    participantId = "",
+  ) => {
+    if (conferenceRef.current !== conference ||
+        !videoBackgroundChannelOpenRef.current || !videoBackgroundEnabledRef.current ||
+        !localVideoBackgroundDataRef.current || !localVideoBackgroundRevisionRef.current) return;
+
+    const hosted = profileBackgroundsRef.current !== null;
+    const recipients = conference.getParticipants().filter((participant) => (
+      (!participantId || participant.getId() === participantId) &&
+      (!hosted || !participant.getProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY))
+    ));
+    if (!recipients.length) return;
+    const targets = hosted ? recipients.map(participant => participant.getId()) : [participantId];
+    for (const target of targets) {
+      const sent = await sendVideoBackground(
+        conference, localVideoBackgroundDataRef.current, localVideoBackgroundRevisionRef.current, target,
+      );
+      if (!sent && !hosted && conferenceRef.current === conference) {
+        setError(ui(
+          "The video background could not be sent to the meeting.",
+          "Не удалось отправить видеофон участникам встречи.",
+        ));
+      }
+    }
+  }, []);
 
   const refreshVideoPolicy = useCallback(() => {
     const conference = conferenceRef.current;
@@ -1352,6 +1411,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
   const teardown = useCallback(async () => {
     disposedRef.current = true;
+    profileBackgroundsRef.current?.close();
+    profileBackgroundsRef.current = null;
     cameraSetupRef.current?.abort();
     cameraSetupRef.current = null;
     cameraStartRef.current?.abort();
@@ -1634,6 +1695,12 @@ export function useJitsiConference(roomName: string): ConferenceController {
             const conferenceEvents = library.events.conference;
 
             conferenceRef.current = conference;
+            profileBackgroundsRef.current = options.backgroundToken
+              ? new RoomProfileBackgrounds(roomName, options.backgroundToken, syncParticipants)
+              : null;
+            if (profileBackgroundsRef.current) {
+              conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY, "supported");
+            }
             localIdRef.current =
               conference.myUserId?.() || localIdRef.current;
             conference.setDisplayName(options.displayName);
@@ -1656,46 +1723,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
               VIDEO_BACKGROUND_ENABLED_PROPERTY,
               videoBackgroundEnabledRef.current ? "true" : "false",
             );
-
-            const publishVideoBackground = async (participantId = "") => {
-              if (
-                conferenceRef.current !== conference ||
-                !videoBackgroundChannelOpenRef.current ||
-                !videoBackgroundEnabledRef.current ||
-                !localVideoBackgroundDataRef.current ||
-                !localVideoBackgroundRevisionRef.current
-              ) {
-                return;
-              }
-
-              const remoteParticipants = conference.getParticipants();
-
-              if (
-                (!participantId && remoteParticipants.length === 0) ||
-                (participantId &&
-                  !remoteParticipants.some(
-                    (participant) => participant.getId() === participantId,
-                  ))
-              ) {
-                return;
-              }
-
-              const sent = await sendVideoBackground(
-                conference,
-                localVideoBackgroundDataRef.current,
-                localVideoBackgroundRevisionRef.current,
-                participantId,
-              );
-
-              if (!sent && conferenceRef.current === conference) {
-                setError(
-                  ui(
-                    "The video background could not be sent to the meeting.",
-                    "Не удалось отправить видеофон участникам встречи.",
-                  ),
-                );
-              }
-            };
 
             const sendPingRound = () => {
               if (
@@ -1753,7 +1780,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                 (participantId) => {
                   if (typeof participantId === "string") {
                     window.setTimeout(
-                      () => void publishVideoBackground(participantId),
+                      () => void publishLegacyBackground(conference, participantId),
                       800,
                     );
                   }
@@ -1767,7 +1794,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                 }
                 videoBackgroundChannelOpenRef.current = true;
                 refreshVideoPolicy();
-                void publishVideoBackground();
+                void publishLegacyBackground(conference);
               });
             }
             if (conferenceEvents.DATA_CHANNEL_CLOSED) {
@@ -2209,6 +2236,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             conference.on(conferenceEvents.CONNECTION_RESTORED, () => {
               setStatus("joined");
               syncVideoTracks();
+              void publishHostedBackground(conference);
             });
             if (conferenceEvents.P2P_STATUS) {
               conference.on(conferenceEvents.P2P_STATUS, syncVideoTracks);
@@ -2221,9 +2249,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
               setError(null);
               setStatus("joined");
               syncParticipants();
+              void publishHostedBackground(conference);
               window.setTimeout(sendPingRound, 1_000);
               window.setTimeout(
-                () => void publishVideoBackground(),
+                () => void publishLegacyBackground(conference),
                 600,
               );
               if (pingIntervalRef.current !== null) {
@@ -2428,6 +2457,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
       createConfiguredAudioTrack,
       disposeCamera,
       isDemo,
+      publishHostedBackground,
+      publishLegacyBackground,
       roomName,
       syncVideoTracks,
       refreshVideoPolicy,
@@ -3073,25 +3104,12 @@ export function useJitsiConference(roomName: string): ConferenceController {
         enabled ? "true" : "false",
       );
 
-      if (
-        enabled &&
-        videoBackgroundChannelOpenRef.current &&
-        conference.getParticipants().length > 0 &&
-        !(await sendVideoBackground(
-          conference,
-          localVideoBackgroundDataRef.current,
-          localVideoBackgroundRevisionRef.current,
-        ))
-      ) {
-        setError(
-          ui(
-            "The video background could not be sent to the meeting.",
-            "Не удалось отправить видеофон участникам встречи.",
-          ),
-        );
+      if (enabled) {
+        void publishHostedBackground(conference);
+        await publishLegacyBackground(conference);
       }
     },
-    [isDemo, syncParticipants],
+    [isDemo, publishHostedBackground, publishLegacyBackground, syncParticipants],
   );
 
   const sendChatMessage = useCallback(

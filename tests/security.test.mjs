@@ -244,6 +244,41 @@ test("room server prunes expired rooms, preserves capacity and issues admission 
   assert.equal(tokenPayload.context.user.name, "Alice");
 
   const roomUrl = `${baseUrl}/api/rooms/${first.room.code}`;
+  const backgroundsUrl = roomUrl + "/profile-backgrounds";
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO1sAAAAASUVORK5CYII=", "base64");
+  const uploadBackground = (body, token, type = "image/png") => fetch(backgroundsUrl, {
+    method: "POST", body, headers: { Authorization: "Bearer " + token, "Content-Type": type },
+  });
+  assert.equal((await uploadBackground(png, admitted.jitsiToken)).status, 401);
+  assert.equal((await uploadBackground(png, admitted.backgroundToken, "image/jpeg")).status, 415);
+  assert.equal((await uploadBackground(Buffer.alloc(3 * 1024 * 1024 + 1), admitted.backgroundToken)).status, 413);
+  const uploads = await Promise.all([
+    uploadBackground(png, admitted.backgroundToken), uploadBackground(png, admitted.backgroundToken),
+  ]);
+  assert.ok(uploads.every(response => response.status === 201));
+  const [firstBackground, duplicate] = await Promise.all(uploads.map(response => response.json()));
+  assert.deepEqual(firstBackground, duplicate);
+  const backgroundUrl = backgroundsUrl + "/" + firstBackground.asset;
+  assert.equal((await fetch(backgroundUrl)).status, 401);
+  const loadBackground = async (url, token) => fetch(url, { headers: { Authorization: "Bearer " + token } });
+  assert.equal((await loadBackground(
+    baseUrl + "/api/rooms/" + second.room.code + "/profile-backgrounds/" + firstBackground.asset,
+    admitted.backgroundToken,
+  )).status, 401);
+  const lateAdmission = await (await fetch(roomUrl + "/join", {
+    body: JSON.stringify({ displayName: "Late guest", password: "correct horse battery staple" }),
+    headers: { "Content-Type": "application/json" }, method: "POST",
+  })).json();
+  const downloaded = await loadBackground(backgroundUrl, lateAdmission.backgroundToken);
+  assert.equal(downloaded.status, 200);
+  assert.equal(downloaded.headers.get("Content-Type"), "image/png");
+  assert.equal(downloaded.headers.get("Cache-Control"), "private, no-store");
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), png);
+  assert.deepEqual(
+    await readFile(join(dataRoot, "profile-backgrounds", first.room.code + "_" + firstBackground.asset + ".png")),
+    png,
+  );
+
   const rotate = (password, token) => fetch(`${roomUrl}/password`, {
     body: JSON.stringify({ password }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },

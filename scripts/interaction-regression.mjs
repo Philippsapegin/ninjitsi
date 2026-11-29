@@ -1,19 +1,27 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { createBotApi } from "../server/bot-api.mjs";
+import { createProfileBackgrounds } from "../server/profile-backgrounds.mjs";
 
 const executablePath = [process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
   "C:/Program Files/Google/Chrome/Application/chrome.exe", "/usr/bin/google-chrome", "/usr/bin/chromium"]
   .find(path => path && existsSync(path));
 const botToken = "interaction-test-only-bot-token-1234567890";
 const room = { code: "test-room", expiresAt: new Date(Date.now() + 86_400_000).toISOString() };
+const json = (response, status, body) => {
+  response.writeHead(status, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(body));
+};
 const botApi = createBotApi({ configuration: JSON.stringify([{ id: "dice", name: "Dice", token: botToken, rooms: [room.code] }]),
   getRoom: code => code === room.code ? room : undefined,
   readJsonBody: async request => { let body = ""; for await (const chunk of request) body += chunk; return JSON.parse(body); },
-  json: (response, status, body) => { response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify(body)); },
+  json,
 });
 
 const bundle = await build({ bundle: true, platform: "browser", format: "iife", write: false,
@@ -32,11 +40,12 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
     import {SettingsPanel} from './components/meeting/SettingsPanel';
     import {VideoTile} from './components/meeting/VideoTile';
     import {CAMERA_OFF_PROPERTY} from './lib/jitsi/videoPolicy';
+    import {PROFILE_BACKGROUND_ASSET_PROPERTY} from './lib/jitsi/profileBackgrounds';
     const image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jO1sAAAAASUVORK5CYII=';
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const events=new Proxy({}, {get:(_,key)=>String(key)});
     const context=new AudioContext(), destination=context.createMediaStreamDestination();
-    let current, captureError, captureDelay=0;
+    let current, captureError, initialRemoteAsset, captureDelay=0;
     const cameraStarts=[], cameraStops=[];
     function makeTrack(type) {
       const native=type==='audio' ? destination.stream.getAudioTracks()[0].clone() :
@@ -51,6 +60,17 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
         dispose:async()=>{native.stop();if(type==='video')cameraStops.push(performance.now());},
         attach:async()=>{},detach:()=>{},getVideoType:()=>'camera' };
     }
+    function remoteCamera(conference, off, asset) {
+      if (!conference.participants.length) {
+        const track=makeTrack('video');
+        const properties={ninjitsiVideoBackgroundEnabled:'true', [PROFILE_BACKGROUND_ASSET_PROPERTY]:asset};
+        conference.participants.push({properties,getProperty:key=>properties[key],getId:()=>'remote',
+          getTracks:()=>[track],getDisplayName:()=>'Remote',getRole:()=>'participant',
+          isAudioMuted:()=>true,isVideoMuted:()=>false});
+      }
+      conference.participants[0].properties[CAMERA_OFF_PROPERTY]=String(off);
+      conference.emit('PARTICIPANT_PROPERTY_CHANGED');
+    }
     class Conference {
       tracks=[];handlers={};properties={};participants=[];
       constructor(){current=this;}
@@ -59,7 +79,10 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
       getLocalTracks=(type)=>this.tracks.filter(t=>!type || t.getType()===type);
       getParticipants=()=>this.participants;isModerator=()=>false;myUserId=()=>'local';
       setDisplayName=()=>{};setLocalParticipantProperty=(key,value)=>{this.properties[key]=value;};setReceiverConstraints=()=>{};
-      join=()=>queueMicrotask(()=>this.emit('CONFERENCE_JOINED'));
+      join=()=>queueMicrotask(()=>{
+        if(initialRemoteAsset) remoteCamera(this,true,initialRemoteAsset);
+        this.emit('CONFERENCE_JOINED');
+      });
       leave=async()=>{};sendTextMessage=()=>{};
       addTrack=async track=>{this.tracks.push(track);this.emit('TRACK_ADDED',track);};
       removeTrack=async track=>{this.tracks=this.tracks.filter(t=>t!==track);};
@@ -104,23 +127,17 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
         delayCameraCapture:ms=>{captureDelay=ms;},
         failCameraCapture:(name)=>{captureError={name:'gum.failed',gum:{error:new DOMException(name,name)}};},
         showToasts:setShowToasts,
-        remoteCamera:(off)=>{
-          if(!current.participants.length){
-            const track=makeTrack('video');
-            const properties={ninjitsiVideoBackgroundEnabled:'true',ninjitsiVideoBackgroundRevision:'remote-test'};
-            current.participants.push({properties,getProperty:key=>properties[key],getId:()=>'remote',
-              getTracks:()=>[track],getDisplayName:()=>'Remote',getRole:()=>'participant',
-              isAudioMuted:()=>true,isVideoMuted:()=>false});
-            const packet={type:'ninjitsi.video-background.v1',revision:'remote-test'};
-            for(const part of [{kind:'start',totalChunks:1},{kind:'chunk',index:0,data:image},{kind:'end'}]){
-              current.emit('ENDPOINT_MESSAGE_RECEIVED','remote',{...packet,...part});
-            }
-          }
-          current.participants[0].properties[CAMERA_OFF_PROPERTY]=String(off);
+        remoteCamera:(off,asset)=>remoteCamera(current,off,asset),
+        remoteBackgroundEnabled:(enabled)=>{
+          current.participants[0].properties.ninjitsiVideoBackgroundEnabled=String(enabled);
           current.emit('PARTICIPANT_PROPERTY_CHANGED');
         },
-        join:()=>c.join({displayName:'Alice',avatarDataUrl:'',isCreator:false,password:'',profileId:'',startAudioMuted:false,
-          startVideoMuted:true,tileColor:'#abcdef',videoBackgroundDataUrl:image,videoBackgroundRevision:'local-test'})};
+        backgroundAsset:()=>current?.properties[PROFILE_BACKGROUND_ASSET_PROPERTY],
+        join:(existingAsset)=>{
+          initialRemoteAsset=existingAsset;
+          return c.join({displayName:'Alice',avatarDataUrl:'',backgroundToken:window.__BACKGROUND_TOKEN__,isCreator:false,password:'',profileId:'',startAudioMuted:false,
+            startVideoMuted:true,tileColor:'#abcdef',videoBackgroundDataUrl:image,videoBackgroundRevision:'local-test'});
+        }};
       return <><input aria-label="Chat input"/><SettingsPanel audioInputId={c.audioInputId} audioOutputId=""
         busy={c.isDeviceSwitchBusy} localAudioLevel={0} noiseSuppressionEnabled={false} noiseSuppressionSupported={false}
         onAudioInputChange={c.setAudioInputDevice} onAudioOutputChange={async()=>{}} onNoiseSuppressionChange={async()=>{}}
@@ -141,12 +158,26 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
     createRoot(document.getElementById('root')).render(<I18nProvider><Harness/></I18nProvider>);
   ` },
 });
+const backgroundsDir = await mkdtemp(join(tmpdir(), "nin-backgrounds-"));
+const backgrounds = await createProfileBackgrounds({
+  directory: backgroundsDir,
+  getRoom: code => code === room.code ? room : undefined,
+  verifyAdmission: botApi.verifyBackgroundAdmission,
+  json,
+});
+const backgroundRequests = { GET: 0, POST: 0 };
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
   if (await botApi.handle(request, response, url)) return;
+  if (url.pathname.includes("/profile-backgrounds") && backgroundRequests[request.method]++ === 0) {
+    request.resume();
+    json(response, 503, { error: "Simulated temporary outage" });
+    return;
+  }
+  if (await backgrounds.handle(request, response, url.pathname)) return;
   response.setHeader("Content-Type", url.pathname === "/test.js" ? "text/javascript" : "text/html");
   response.end(url.pathname === "/test.js" ? bundle.outputFiles[0].text :
-    `<!doctype html><div id="root"></div><script>window.__EVENTS_TOKEN__=${JSON.stringify(botApi.issueAdmission(room, "Alice"))}</script><script src="/test.js"></script>`);
+    `<!doctype html><div id="root"></div><script>window.__EVENTS_TOKEN__=${JSON.stringify(botApi.issueAdmission(room, "Alice"))};window.__BACKGROUND_TOKEN__=${JSON.stringify(botApi.issueBackgroundAdmission(room))}</script><script src="/test.js"></script>`);
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -304,10 +335,35 @@ try {
   await page.evaluate(()=>window.__interaction.c.toggleVideo());
   await local.locator("[data-video-background]").waitFor();
   assert.equal(await page.evaluate(()=>window.__interaction.cameraOff()),"true");
-  await page.evaluate(()=>window.__interaction.remoteCamera(false));
+  await page.waitForFunction(() => /^[a-f0-9]{64}$/.test(window.__interaction.backgroundAsset()));
+  const imageAsset = await page.evaluate(() => window.__interaction.backgroundAsset());
+  assert.match(imageAsset, /^[a-f0-9]{64}$/);
+  assert.ok(backgroundRequests.POST >= 2, "the sender retries a failed upload");
+  await page.evaluate(asset=>window.__interaction.remoteCamera(false,asset), imageAsset);
   await remote.locator("video").waitFor();
   await page.evaluate(()=>window.__interaction.remoteCamera(true));
-  await remote.locator("[data-video-background]").waitFor();
+  const remoteBackground = remote.locator("[data-video-background]");
+  await remoteBackground.waitFor();
+  await remoteBackground.evaluate(image => image.decode());
+  assert.ok(backgroundRequests.GET >= 2, "an existing participant retries a failed download");
+  await page.evaluate(() => window.__interaction.remoteBackgroundEnabled(false));
+  await remoteBackground.waitFor({ state: "hidden" });
+  await page.evaluate(() => window.__interaction.remoteBackgroundEnabled(true));
+  await remoteBackground.waitFor();
+
+  const late = await browser.newPage();
+  await late.goto(baseUrl);
+  await late.waitForFunction(() => window.__interaction);
+  await late.evaluate(asset => window.__interaction.join(asset), imageAsset);
+  const lateBackground = late.getByTestId("tile-remote").locator("[data-video-background]");
+  await lateBackground.waitFor();
+  await lateBackground.evaluate(image => image.decode());
+  await late.reload();
+  await late.waitForFunction(() => window.__interaction);
+  await late.evaluate(asset => window.__interaction.join(asset), imageAsset);
+  await lateBackground.waitFor();
+  await lateBackground.evaluate(image => image.decode());
+  await late.close();
 
   const list=page.locator("[data-chat-messages]");
   await list.evaluate(element=>Object.assign(element.style,{height:"100px",overflowY:"auto"}));
@@ -363,8 +419,9 @@ try {
   await page.evaluate(()=>window.__interaction.showToasts(true));
   await widgetToast.waitFor();
   assert.deepEqual(errors, []);
-  console.log("Passed: PTT, bot chat isolation, camera-off backgrounds, camera recovery and permission denial, chat scroll retention, and timed/dismissible toasts.");
+  console.log("Passed: PTT, bot chat isolation, room backgrounds with retries and late joining, camera recovery and permission denial, chat scroll retention, and timed/dismissible toasts.");
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
+  await rm(backgroundsDir, { force: true, recursive: true });
 }

@@ -340,6 +340,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
         setWidgetToken(admission.widgetToken??null);
         await conference.join({
           ...details,
+          backgroundToken: admission.backgroundToken,
           password: admission.room.passwordManagedByNin ? "" : details.password,
           jitsiToken: admission.jitsiToken,
         });
