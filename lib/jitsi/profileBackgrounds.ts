@@ -30,12 +30,16 @@ export class RoomProfileBackgrounds {
     signal = this.lifetime.signal,
   ) {
     for (let delay = 500; !signal.aborted; delay = Math.min(delay * 2, 15_000)) {
+      const attempt = new AbortController();
+      const abort = () => attempt.abort();
+      const timer = setTimeout(abort, 30_000);
+      signal.addEventListener("abort", abort, { once: true });
       try {
         const response = await fetch(url, {
           method: body ? "POST" : "GET",
           body,
           headers: { Authorization: "Bearer " + this.token },
-          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+          signal: attempt.signal,
         });
         if (response.ok) return await read(response);
         void response.body?.cancel().catch(() => {});
@@ -43,6 +47,9 @@ export class RoomProfileBackgrounds {
             (response.status < 500 && response.status !== 408 && response.status !== 429)) return;
       } catch {
         // A timeout or brief outage should not leave the participant with a permanently missing image.
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
       }
       await waitForRetry(delay, signal);
     }

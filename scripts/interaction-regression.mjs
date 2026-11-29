@@ -352,6 +352,7 @@ try {
   await remoteBackground.waitFor();
 
   const late = await browser.newPage();
+  await late.addInitScript(() => { delete AbortSignal.any; delete AbortSignal.timeout; });
   await late.goto(baseUrl);
   await late.waitForFunction(() => window.__interaction);
   await late.evaluate(asset => window.__interaction.join(asset), imageAsset);
