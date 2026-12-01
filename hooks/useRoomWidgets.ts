@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatMessage } from '@/lib/jitsi/types';
+import { MAX_CHAT_COMMANDS, splitChatCommands } from '@/server/chat-commands.mjs';
 
 export interface RoomWidget {
   id:string;title:string;url:string;commands:string[];active?:boolean;unavailable?:boolean;
@@ -31,6 +32,8 @@ export function useRoomWidgets(room:string,token:string|null,active:boolean,chat
   const seen=useRef(new Set<string>());
   const messageCache=useRef(new Map<string,ChatMessage>());
   const stateRef=useRef<RoomWidget[]>([]);
+  const commandQueue=useRef<Promise<void>>(Promise.resolve());
+  const commandSession=useRef<AbortController|null>(null);
   const url=`/api/v1/rooms/${encodeURIComponent(room)}/widgets`;
   useEffect(()=>{
     stateRef.current=[];messageCache.current.clear();seen.current.clear();
@@ -85,18 +88,37 @@ export function useRoomWidgets(room:string,token:string|null,active:boolean,chat
     void poll();return()=>{abort.abort();clearTimeout(timer);};
   },[active,token,url]);
   useEffect(()=>{
-    if(!token||!active||!widgets.length)return;
+    if(!token||!active)return;
+    const session=new AbortController();
+    commandSession.current=session;
+    commandQueue.current=Promise.resolve();
+    return ()=>session.abort();
+  },[active,token,url]);
+  useEffect(()=>{
+    const session=commandSession.current;
+    if(!token||!active||!widgets.length||!session||session.signal.aborted)return;
     for(const message of chat){
-      if(!message.isLocal||message.isPrivate||message.attachments?.length||seen.current.has(message.id))continue;
-      const command=message.text.trim().match(/^\/([a-z][a-z0-9_-]*)(?:\s.*)?$/i)?.[1]?.toLowerCase();
-      if(!command)continue;
-      const match=matchCommand(widgets,command);if(!match)continue;
+      if(!message.isLocal||message.isPrivate||message.isBot||message.attachments?.length||seen.current.has(message.id))continue;
+      const commands=splitChatCommands(message.text);
+      const actions=commands.flatMap((line,index)=>{
+        const command=line.split(/[ \t]/,1)[0].slice(1).toLowerCase();
+        const match=matchCommand(widgets,command);
+        return match?[{match,index}]:[];
+      });
+      if(!actions.length)continue;
       seen.current.add(message.id);
-      const {widget,action,payload}=match;
-      void call(widget.id,action?'actions':'activate',{requestId:message.id,...(action?{action,payload}:{})}).catch(failure=>{
-        // Retrying the chat command is explicit; repeating renders never
-        // trigger an activation storm while a provider is unavailable.
-        setError(failure.message);
+      commandQueue.current=commandQueue.current.then(async()=>{
+        if(session.signal.aborted)return;
+        if(commands.length>MAX_CHAT_COMMANDS){
+          setError('At most 20 commands can be sent in one chat message');
+          return;
+        }
+        for(const {match:{widget,action,payload},index} of actions){
+          if(session.signal.aborted)return;
+          const requestId=commands.length===1?message.id:message.id.slice(0,96)+'_'+index;
+          try{await call(widget.id,action?'actions':'activate',{requestId,...(action?{action,payload}:{})});}
+          catch(failure){if(!session.signal.aborted)setError((failure as Error).message);}
+        }
       });
     }
   },[active,call,chat,token,widgets]);

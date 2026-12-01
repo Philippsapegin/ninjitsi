@@ -63,7 +63,7 @@ export function useBotChat(room: string, token: string | null, active: boolean, 
     if (!controller || controller.signal.aborted) return;
     // Only this client's new public text is relayed. Never mirror received
     // Jitsi messages, private messages, attachments or bot replies.
-    const pending = messages.filter(message => message.isLocal && !message.isPrivate &&
+    const pending = messages.filter(message => message.isLocal && !message.isPrivate && !message.isBot &&
       !message.attachments?.length && message.text && !published.current.has(message.id));
     for (const message of pendingMessages.current.values()) {
       if (!pending.some(candidate => candidate.id === message.id)) pending.push(message);

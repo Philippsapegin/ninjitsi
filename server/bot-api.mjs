@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { SlidingWindowRateLimiter } from "./security.mjs";
+import { MAX_CHAT_COMMANDS, splitChatCommands } from "./chat-commands.mjs";
 
 const digest = value => createHash("sha256").update(value).digest();
 const equal = (a, b) => a.length === b.length && timingSafeEqual(a, b);
@@ -77,19 +78,23 @@ export function createBotApi({ configuration = "[]", signingSecret, getRoom, rea
       oldest.floor = oldest.events.shift().sequence; total--;
     }
   }
-  function append(room, actor, body) {
+  function append(room, actor, id, lines) {
     prune();
     const stream = streams.get(room) ?? { events: [], floor: 0 };
-    const duplicate = stream.events.find(event => event.requestId === body.id && event.actorId === actor.id);
-    if (duplicate) return duplicate;
-    const event = { sequence: ++nextSequence, id: `botchat-${epoch}-${nextSequence}`, type: "message.created",
-      requestId: body.id, actorId: actor.id, senderId: `${actor.bot ? "bot" : "user"}:${actor.id}`,
-      senderName: actor.name || "Participant", isBot: Boolean(actor.bot), text: body.text.trim(), timestamp: now() };
-    stream.events.push(event);
-    if (stream.events.length > 500) stream.floor = stream.events.shift().sequence;
+    const duplicate = stream.events.filter(event => event.requestId === id && event.actorId === actor.id && event.isBot === Boolean(actor.bot));
+    if (duplicate.length) return duplicate;
+    const timestamp = now();
+    const events = lines.map((text, index) => ({
+      sequence: ++nextSequence, id: `botchat-${epoch}-${nextSequence}`, type: "message.created",
+      requestId: id, actorId: actor.id, senderId: `${actor.bot ? "bot" : "user"}:${actor.id}`,
+      senderName: actor.name || "Participant", isBot: Boolean(actor.bot), text, timestamp,
+      ...(lines.length > 1 ? { commandIndex: index } : {}),
+    }));
+    stream.events.push(...events);
+    if (stream.events.length > 500) stream.floor = stream.events.splice(0, stream.events.length - 500).at(-1).sequence;
     streams.set(room, stream);
     prune();
-    return event;
+    return events;
   }
 
   async function handle(request, response, url) {
@@ -136,7 +141,12 @@ export function createBotApi({ configuration = "[]", signingSecret, getRoom, rea
         Object.keys(body).some(key => !["id", "text"].includes(key))) {
       json(response, 400, { error: "Expected {id, text}: id 1-100 letters/digits/_/-, text 1-4000 characters" }); return true;
     }
-    json(response, 201, { event: append(code, actor, body) });
+    const commands = actor.bot ? [] : splitChatCommands(body.text);
+    if (commands.length > MAX_CHAT_COMMANDS) {
+      json(response, 400, { error: "At most 20 commands can be sent in one chat message" }); return true;
+    }
+    const events = append(code, actor, body.id, commands.length > 1 ? commands : [body.text.trim()]);
+    json(response, 201, { event: events[0], ...(events.length > 1 ? { events } : {}) });
     return true;
   }
   return { handle, issueAdmission,

@@ -70,6 +70,20 @@ test("bot API rejects malformed payloads, private recipients and unbounded input
   assert.equal((await f.request("POST", "messages", f.token, { id: "excess", text: "4" })).status, 429);
 });
 
+test("multiline slash commands reach external bots in order and are deduplicated as a batch", async () => {
+  const f = fixture();
+  const body = { id: "batch", text: "/roll 2d6\r\n\r\n /roll 1d12\n/roll 1d8" };
+  const first = await f.request("POST", "events", f.admission, body);
+  const retry = await f.request("POST", "events", f.admission, body);
+  assert.deepEqual(retry.body, first.body);
+  assert.deepEqual(first.body.events.map(event => event.commandIndex), [0, 1, 2]);
+  const prose = { id: "prose", text: "Try these commands:\n/roll 1d8" };
+  await f.request("POST", "events", f.admission, prose);
+  const read = await f.request("GET", "events");
+  assert.deepEqual(read.body.events.map(event => event.text), ["/roll 2d6", "/roll 1d12", "/roll 1d8", prose.text]);
+  assert.equal((await f.request("POST", "events", f.admission, {id: "long", text: "/roll\n".repeat(21)})).status, 400);
+});
+
 test("bot API expires retained events and rejects expired rooms", async () => {
   const f = fixture();
   await f.request("POST", "messages", f.token, { id: "roll-1", text: "4" });

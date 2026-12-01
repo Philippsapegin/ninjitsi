@@ -30,6 +30,11 @@ An inactive provider may still return help/acknowledgement messages; these reach
 the room chat without opening a window. Returning `active:false` closes the
 shared widget on every client.
 
+Public chat messages can contain up to 20 slash commands on separate lines
+(Shift+Enter). When every nonblank line is a command, matching actions and
+activations run in that order, each with a distinct request ID. Ordinary
+multiline messages, private messages and attachments never dispatch a batch.
+
 Admission through `/api/rooms/{code}/join` adds `widgetToken` when providers are
 registered. This signed room capability is separate from chat-bot tokens. It
 expires within twelve hours, grants no media access, and stays in the parent
