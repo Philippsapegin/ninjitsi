@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,7 +112,7 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
     }
     function Harness(){
       const c=useJitsiConference('test-room');
-      const ptt=usePushToTalk(c.setAudioMuted,c.status==='joined');
+      const ptt=usePushToTalk(c.setAudioMuted,c.status==='joined',c.isAudioMuted);
       const [messages,setMessages]=useState([]);
       const [showToasts,setShowToasts]=useState(false);
       const bots=useBotChat('test-room',window.__EVENTS_TOKEN__,c.status==='joined',messages);
@@ -142,6 +142,8 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
         busy={c.isDeviceSwitchBusy} localAudioLevel={0} noiseSuppressionEnabled={false} noiseSuppressionSupported={false}
         onAudioInputChange={c.setAudioInputDevice} onAudioOutputChange={async()=>{}} onNoiseSuppressionChange={async()=>{}}
         pushToTalkEnabled={ptt.enabled} onPushToTalkChange={ptt.change} onVideoInputChange={async()=>{}}
+        pushToTalkBinding={ptt.binding} pushToTalkCapturing={ptt.capturing}
+        onPushToTalkCapture={ptt.startCapture} onPushToTalkCaptureCancel={ptt.cancelCapture}
         onVideoBackgroundChange={async()=>{}} roomPassword={null} status={c.status}
         videoBackgroundAvailable={false} videoBackgroundEnabled={false} videoBusy={c.isVideoBusy} videoInputId=""/>
         <CallControls isAudioBusy={c.isAudioBusy} isAudioMuted={c.isAudioMuted} localAudioLevel={0}
@@ -168,6 +170,11 @@ const backgrounds = await createProfileBackgrounds({
 const backgroundRequests = { GET: 0, POST: 0 };
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
+  if (["/Sounds/Nin.PTT.On.wav", "/Sounds/Nin.PTT.Off.wav"].includes(url.pathname)) {
+    response.writeHead(200, { "Content-Type": "audio/wav" });
+    response.end(await readFile(`public${url.pathname}`));
+    return;
+  }
   if (await botApi.handle(request, response, url)) return;
   if (url.pathname.includes("/profile-backgrounds") && backgroundRequests[request.method]++ === 0) {
     request.resume();
@@ -186,13 +193,40 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
+  await page.addInitScript(() => {
+    const inputs = new WeakMap(), decoded = new WeakMap();
+    window.__pttSounds = { ready: [], played: [] };
+    const read = Response.prototype.arrayBuffer;
+    Response.prototype.arrayBuffer = async function () {
+      const bytes = await read.call(this);
+      const cue = this.url.match(/\/Nin\.PTT\.(On|Off)\.wav$/)?.[1];
+      if (cue) inputs.set(bytes, cue);
+      return bytes;
+    };
+    const decode = AudioContext.prototype.decodeAudioData;
+    AudioContext.prototype.decodeAudioData = function (bytes) {
+      return decode.call(this, bytes).then(buffer => {
+        const cue = inputs.get(bytes);
+        if (cue) { decoded.set(buffer, cue); window.__pttSounds.ready.push(cue); }
+        return buffer;
+      });
+    };
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      const cue = decoded.get(this.buffer);
+      if (cue) window.__pttSounds.played.push([cue, window.__interaction.native().enabled]);
+      return start.apply(this, args);
+    };
+  });
   await page.goto(baseUrl);
   await page.waitForFunction(() => Boolean(window.__interaction));
   await page.evaluate(() => window.__interaction.join());
   await page.waitForFunction(() => window.__interaction.c.status === "joined" && !window.__interaction.c.isAudioBusy);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("switch", { name: "Push-to-talk" }).click();
+  await page.getByRole("switch", { name: "PTT" }).click();
   await page.waitForFunction(() => window.__interaction.c.isAudioMuted);
+  await page.waitForFunction(() => window.__pttSounds.ready.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.__pttSounds.played), []);
   // Focus remains on the settings switch after enabling PTT.
   await page.keyboard.down("Space");
   await page.waitForFunction(() => !window.__interaction.c.isAudioMuted);
@@ -202,7 +236,9 @@ try {
   assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false);
   assert.equal(await page.evaluate(() => window.__interaction.microphoneMuted()), "true");
   await page.waitForFunction(() => window.__interaction.c.isAudioMuted);
-  assert.equal(await page.getByRole("switch", { name: "Push-to-talk" }).getAttribute("aria-checked"), "true");
+  await page.waitForFunction(() => window.__pttSounds.played.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.__pttSounds.played), [["On", true], ["Off", false]]);
+  assert.equal(await page.getByRole("switch", { name: "PTT" }).getAttribute("aria-checked"), "true");
   // A tap must leave no delayed unmute.
   await page.keyboard.down("Space");
   await page.waitForTimeout(60);
@@ -232,6 +268,54 @@ try {
   assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false);
   await page.keyboard.up("Enter");
   await page.waitForFunction(() => window.__interaction.c.isAudioMuted);
+
+  const shortcut = page.getByRole("button", { name: "PTT shortcut" });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  assert.equal(await shortcut.textContent(), "Space");
+  await shortcut.click();
+  await page.keyboard.press("Escape");
+  assert.equal(await shortcut.textContent(), "Space");
+  await shortcut.click();
+  await page.keyboard.press("v");
+  assert.equal(await shortcut.textContent(), "V");
+  assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false, "binding must not open the mic");
+  await page.keyboard.press("Space");
+  // Space on the focused binding button starts capture through native button activation.
+  assert.equal(await shortcut.getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  await page.keyboard.down("v");
+  await page.waitForFunction(() => window.__interaction.native().enabled);
+  await page.keyboard.up("v");
+  await page.waitForFunction(() => !window.__interaction.native().enabled);
+  const chatInput = page.getByRole("textbox", { name: "Chat input" });
+  await chatInput.focus();
+  await page.keyboard.down("v");
+  assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false);
+  await page.keyboard.up("v");
+  await shortcut.click();
+  await shortcut.click({ button: "right" });
+  assert.equal(await shortcut.textContent(), "RMB");
+  await chatInput.hover();
+  await page.mouse.down({ button: "right" });
+  await page.waitForFunction(() => window.__interaction.native().enabled);
+  await page.mouse.up({ button: "right" });
+  await page.waitForFunction(() => !window.__interaction.native().enabled);
+  await shortcut.click();
+  const cdp = await page.context().newCDPSession(page);
+  const point = await chatInput.boundingBox();
+  const x = point.x + point.width / 2, y = point.y + point.height / 2;
+  const sendSideButton = (pressed) => cdp.send("Input.dispatchMouseEvent", {
+    type: pressed ? "mousePressed" : "mouseReleased", button: "back", buttons: pressed ? 8 : 0,
+    x, y, clickCount: 1,
+  });
+  await sendSideButton(true);
+  await sendSideButton(false);
+  assert.equal(await shortcut.textContent(), "Mouse 4");
+  await sendSideButton(true);
+  await page.waitForFunction(() => window.__interaction.native().enabled);
+  await sendSideButton(false);
+  await page.waitForFunction(() => !window.__interaction.native().enabled);
+  await cdp.detach();
   await page.evaluate(async () => window.__interaction.c.setAudioInputDevice("test-device"));
   assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false);
   await page.evaluate(() => window.__interaction.ptt.change(false));
@@ -249,6 +333,9 @@ try {
   await page.evaluate(() => window.__interaction.join());
   await page.waitForFunction(() => window.__interaction.c.status === "joined" && !window.__interaction.c.isAudioBusy);
   assert.equal(await page.evaluate(() => window.__interaction.native().enabled), false, "saved PTT must start muted");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  assert.equal(await shortcut.textContent(), "Mouse 4");
+  await page.getByRole("button", { name: "Close settings" }).click();
 
   await page.evaluate(() => {
     const base={isLocal:true,senderId:'local',senderName:'Alice',timestamp:Date.now()};

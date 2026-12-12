@@ -6,18 +6,43 @@ export type NinjitsiSound =
   | "connect"
   | "disconnect"
   | "initialRoomEnter"
-  | "message";
+  | "message"
+  | "pttOn"
+  | "pttOff";
 
 const SOURCES: Record<NinjitsiSound, string> = {
   connect: "/Sounds/Nin.Connect.wav",
   disconnect: "/Sounds/Nin.Disconnect.wav",
   initialRoomEnter: "/Sounds/Nin.initial_room_enter.wav",
   message: "/Sounds/Nin.Message.wav",
+  pttOn: "/Sounds/Nin.PTT.On.wav",
+  pttOff: "/Sounds/Nin.PTT.Off.wav",
 };
 
 const buffers = new Map<NinjitsiSound, Promise<AudioBuffer>>();
 let outputContext: AudioContext | null = null;
 let configuredOutput = "";
+
+function loadSound(context: AudioContext, sound: NinjitsiSound) {
+  let buffer = buffers.get(sound);
+  if (!buffer) {
+    buffer = fetch(SOURCES[sound]).then(response => {
+      if (!response.ok) throw new Error("Sound unavailable");
+      return response.arrayBuffer();
+    }).then(bytes => context.decodeAudioData(bytes));
+    buffers.set(sound, buffer);
+    void buffer.catch(() => buffers.delete(sound));
+  }
+  return buffer;
+}
+
+export function preloadPushToTalkSounds() {
+  try {
+    const context = getMeetingAudioContext();
+    void loadSound(context, "pttOn");
+    void loadSound(context, "pttOff");
+  } catch { /* Audio is optional. */ }
+}
 
 export function prepareNinjitsiSounds(outputDeviceId = "") {
   try {
@@ -41,16 +66,7 @@ export function playNinjitsiSound(sound: NinjitsiSound) {
     // Do not open a separate OS playback session for every notification.
     // Also do not queue old alerts while autoplay is blocked.
     if (context.state !== "running") return;
-    let buffer = buffers.get(sound);
-    if (!buffer) {
-      buffer = fetch(SOURCES[sound]).then(response => {
-        if (!response.ok) throw new Error("Sound unavailable");
-        return response.arrayBuffer();
-      }).then(bytes => context.decodeAudioData(bytes));
-      buffers.set(sound, buffer);
-      void buffer.catch(() => buffers.delete(sound));
-    }
-    const decoded = await buffer;
+    const decoded = await loadSound(context, sound);
     if (context.state !== "running") return;
     const source = context.createBufferSource();
     const gain = context.createGain();

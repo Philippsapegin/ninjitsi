@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import type { PushToTalkBinding } from "@/lib/jitsi/mediaPreferences";
 import type { MeetingStatus, ParticipantView } from "@/lib/jitsi/types";
 import { FeedDiagnostics } from "./FeedDiagnostics";
 import { downloadAudioDiagnostics } from "@/lib/jitsi/audioDiagnostics";
@@ -32,7 +33,11 @@ interface SettingsPanelProps {
   onAudioOutputChange: (deviceId: string) => Promise<void>;
   onNoiseSuppressionChange: (enabled: boolean) => Promise<void>;
   pushToTalkEnabled: boolean;
+  pushToTalkBinding: PushToTalkBinding;
+  pushToTalkCapturing: boolean;
   onPushToTalkChange: (enabled: boolean) => void;
+  onPushToTalkCapture: () => void;
+  onPushToTalkCaptureCancel: () => void;
   onVideoInputChange: (deviceId: string) => Promise<void>;
   onVideoBackgroundChange: (enabled: boolean) => Promise<void>;
   onRoomPasswordChange?: (password: string) => Promise<void>;
@@ -64,7 +69,11 @@ export function SettingsPanel({
   onAudioOutputChange,
   onNoiseSuppressionChange,
   pushToTalkEnabled,
+  pushToTalkBinding,
+  pushToTalkCapturing,
   onPushToTalkChange,
+  onPushToTalkCapture,
+  onPushToTalkCaptureCancel,
   onVideoInputChange,
   onVideoBackgroundChange,
   onRoomPasswordChange,
@@ -94,6 +103,11 @@ export function SettingsPanel({
       "selectAudioOutput" in navigator.mediaDevices,
   );
   const panelRef = useRef<HTMLDivElement>(null);
+  const mouseLabels = [tr("LMB", "ЛКМ"), tr("MMB", "СКМ"), tr("RMB", "ПКМ"), tr("Mouse 4", "Мышь 4"), tr("Mouse 5", "Мышь 5")];
+  const shortcutLabel = pushToTalkBinding.kind === "mouse"
+    ? mouseLabels[pushToTalkBinding.button]
+    : pushToTalkBinding.code === "Space" ? tr("Space", "Пробел") : pushToTalkBinding.label;
+  const shortcutHint = tr("Press any key to set or Esc to cancel", "Нажмите клавишу или Esc для отмены");
 
   async function applyPassword() {
     if (!onRoomPasswordChange || !passwordEdited || passwordPending) return;
@@ -348,21 +362,28 @@ export function SettingsPanel({
             </button>
           </div>
 
-          <div className={styles.toggleRow}>
+          <div className={`${styles.toggleRow} ${styles.pttRow}`}>
             <span className={styles.toggleIcon}><Mic size={15} /></span>
-            <div>
-              <strong>Push-to-talk</strong>
-              <small>{tr("Hold Space or the microphone button", "Удерживайте пробел или кнопку микрофона")}</small>
-            </div>
+            <strong>PTT</strong>
             <button
               aria-checked={pushToTalkEnabled}
-              aria-label="Push-to-talk"
+              aria-label="PTT"
               className={pushToTalkEnabled ? styles.toggleOn : ""}
               disabled={busy}
               onClick={() => onPushToTalkChange(!pushToTalkEnabled)}
               role="switch"
               type="button"
             ><i>{pushToTalkEnabled && <Check size={11} />}</i></button>
+            <button
+              aria-label={`${tr("PTT shortcut", "Клавиша PTT")} (${shortcutLabel})`}
+              aria-pressed={pushToTalkCapturing}
+              className={styles.pttBinding}
+              data-ptt-binding
+              onBlur={onPushToTalkCaptureCancel}
+              onClick={onPushToTalkCapture}
+              title={shortcutHint}
+              type="button"
+            >{pushToTalkCapturing ? "…" : shortcutLabel}</button>
           </div>
 
           {videoBackgroundAvailable && (

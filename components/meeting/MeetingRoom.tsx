@@ -67,7 +67,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const router = useRouter();
   const { locale, tr } = useI18n();
   const conference = useJitsiConference(roomName);
-  const ptt = usePushToTalk(conference.setAudioMuted, conference.status === "joined");
+  const ptt = usePushToTalk(conference.setAudioMuted, conference.status === "joined", conference.isAudioMuted);
   const [eventsToken, setEventsToken] = useState<string | null>(null);
   const [widgetToken,setWidgetToken]=useState<string|null>(null);
   const roomWidgets=useRoomWidgets(roomName,widgetToken,conference.status==='joined',conference.chatMessages);
@@ -482,7 +482,11 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
             onAudioOutputChange={conference.setAudioOutputDevice}
             onNoiseSuppressionChange={conference.setNoiseSuppressionEnabled}
             pushToTalkEnabled={ptt.enabled}
+            pushToTalkBinding={ptt.binding}
+            pushToTalkCapturing={ptt.capturing}
             onPushToTalkChange={ptt.change}
+            onPushToTalkCapture={ptt.startCapture}
+            onPushToTalkCaptureCancel={ptt.cancelCapture}
             onRoomPasswordChange={roomApiEnabled && roomOwnerToken ? applyRoomPassword : undefined}
             onVideoBackgroundChange={
               conference.setVideoBackgroundEnabled
