@@ -36,11 +36,11 @@ export function createBotApi({ configuration = "[]", signingSecret, getRoom, rea
     if (!enabled(room.code)) return null;
     return issueCapability(room,name,'chat');
   }
-  function issueCapability(room,name,purpose) {
+  function issueCapability(room,name,purpose,id = randomBytes(16).toString("hex")) {
     const expiresAt = Date.parse(room.expiresAt);
     const payload = Buffer.from(JSON.stringify({ room: room.code, name: name.slice(0, 80),
-      id: randomBytes(16).toString("hex"), purpose,
-      exp: purpose === "profile-background" ? expiresAt : Math.min(expiresAt, now() + 12 * 60 * 60_000) })).toString("base64url");
+      id, purpose,
+      exp: ["profile-background", "room-modules"].includes(purpose) ? expiresAt : Math.min(expiresAt, now() + 12 * 60 * 60_000) })).toString("base64url");
     return `${payload}.${createHmac("sha256", secret).update(payload).digest("base64url")}`;
   }
   function authenticate(token, room) {
@@ -154,5 +154,10 @@ export function createBotApi({ configuration = "[]", signingSecret, getRoom, rea
     verifyWidgetAdmission:(token,room)=>{const actor=authenticate(token,room);return actor?.purpose==='widgets'&&!actor.bot?actor:null;},
     issueBackgroundAdmission:room=>issueCapability(room,"","profile-background"),
     verifyBackgroundAdmission:(token,room)=>authenticate(token,room)?.purpose === "profile-background",
+    issueModulesAdmission(room, name) {
+      const id = randomBytes(16).toString("hex");
+      return { id, token: issueCapability(room, name, "room-modules", id) };
+    },
+    verifyModulesAdmission:(token,room)=>{const actor=authenticate(token,room);return actor?.purpose==='room-modules'&&!actor.bot?actor:null;},
   };
 }

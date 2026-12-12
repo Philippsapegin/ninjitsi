@@ -98,7 +98,7 @@ export function useRoomWidgets(room:string,token:string|null,active:boolean,chat
     const session=commandSession.current;
     if(!token||!active||!widgets.length||!session||session.signal.aborted)return;
     for(const message of chat){
-      if(!message.isLocal||message.isPrivate||message.isBot||message.attachments?.length||seen.current.has(message.id))continue;
+      if(!message.isLocal||message.isPrivate||message.isScoped||message.isBot||message.attachments?.length||seen.current.has(message.id))continue;
       const commands=splitChatCommands(message.text);
       const actions=commands.flatMap((line,index)=>{
         const command=line.split(/[ \t]/,1)[0].slice(1).toLowerCase();

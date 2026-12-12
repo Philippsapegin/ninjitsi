@@ -677,6 +677,26 @@ Restoration overwrites `rooms.json` with the archived registry. Keep the current
 
 ### Update and rollback
 
+#### Experimental room modules
+
+The movable room panel appears after admission. Each button switches its module for everyone in the room. Any admitted participant can use it in the experimental release. Modules start disabled. Tile positions use separate numbered slots for the grid and the stage and live in memory while the room is active.
+
+Use the public chat to manage subrooms when that module is enabled. `main` is the group for participants who have not joined a subroom. A group can normally hear, see, and read its own members. To configure one-way access, specify the source group first and the receiving group second.
+
+- `/subroom join balcony` joins or creates `balcony`. `/subroom leave` returns to `main`. `/subroom list` lists groups and participants.
+- `/subroom rule main balcony audio allow` lets `balcony` hear `main`. Use `video`, `chat`, or `all` for the other channels, and `deny` to close an existing path.
+- `/subroom overlay balcony avatar` uses avatars when `balcony` video is hidden. `profile` uses the existing profile background fallback. A room-local background asset ID selects a shared overlay.
+
+Audio permissions change the local playback gain. Video permissions choose what the Nin tile displays. These controls are for presentation inside Nin. The underlying conference still receives media tracks. Explicit private chat uses the existing private-message flow.
+
+The `modules.token` field returned by room admission authorizes `GET` and `POST` to `/api/v1/rooms/<code>/modules` using a Bearer header. The Soundscape actions are JSON objects.
+
+- `{"action":"toggle","module":"soundscape","enabled":true}` starts the silent `main` source.
+- `{"action":"source","id":"rain","group":"balcony","enabled":true}` starts a separate source for that group's outgoing audio rules. A `null` group addresses the whole room.
+- `{"action":"play","id":"rain","file":"rain.ogg","loop":true}` plays an existing file in the Soundscape library. Set `loop` to `false` for a one-shot cue. `{"action":"stop","id":"rain"}` stops that source's sounds.
+
+The Compose `soundscape` service joins Jitsi and publishes an audio track for each active source. Its read-only `soundscape-library` volume is mounted at `/sounds`. Operators can provision audio there when building a soundboard. `NINJITSI_SOUNDSCAPE_JITSI_URL` optionally selects the Jitsi endpoint reachable by the worker. On an existing installation, include `soundscape` in the Compose build and startup commands when upgrading to this release.
+
 Back up the room registry and record the current revision before updating:
 
 ```bash

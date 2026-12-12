@@ -4,6 +4,7 @@ import { useRef } from "react";
 import type { ParticipantView } from "@/lib/jitsi/types";
 import { useOptimalGrid } from "@/hooks/useOptimalGrid";
 import { useI18n } from "@/lib/i18n";
+import type { LayoutMode, Position } from "@/lib/roomModules";
 import { VideoTile } from "./VideoTile";
 import styles from "./VideoGrid.module.css";
 
@@ -16,6 +17,8 @@ interface VideoGridProps {
   ) => void;
   participantVolumes: Record<string, number>;
   participants: ParticipantView[];
+  layout?: Record<LayoutMode, Record<number, Position>>;
+  onMoveTile?: (mode: LayoutMode, slot: number, position: Position) => void;
 }
 
 export function VideoGrid({
@@ -24,6 +27,8 @@ export function VideoGrid({
   onParticipantVolumeChange,
   participantVolumes,
   participants,
+  layout,
+  onMoveTile,
 }: VideoGridProps) {
   const { tr } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -37,6 +42,10 @@ export function VideoGrid({
   const focusedParticipant = participants.find(
     (participant) => participant.id === focusedParticipantId,
   );
+  const mode = focusedParticipant ? "stage" : "grid";
+  const movement = (slot: number) => layout && onMoveTile ? {
+    position: layout[mode][slot], commit: (position: Position) => onMoveTile(mode, slot, position),
+  } : undefined;
 
   if (focusedParticipant) {
     const otherParticipants = participants.filter(
@@ -44,13 +53,14 @@ export function VideoGrid({
     );
 
     return (
-      <div className={`${styles.viewport} ${styles.sceneViewport}`}>
+      <div className={`${styles.viewport} ${styles.sceneViewport}`} ref={containerRef} data-tile-surface>
         <div className={styles.scene}>
           <div className={styles.sceneMain}>
             <VideoTile
               activationLabel={`${tr("Return to the grid from", "Вернуть сетку из сцены")} ${focusedParticipant.displayName}`}
               onActivate={() => onParticipantClick(null)}
               onStage
+              movement={movement(0)}
               onVolumeChange={(volume) =>
                 onParticipantVolumeChange(
                   focusedParticipant.id,
@@ -70,7 +80,7 @@ export function VideoGrid({
                 maxWidth: `${otherParticipants.length * 220 + (otherParticipants.length - 1) * 9}px`,
               }}
             >
-              {otherParticipants.map((participant) => (
+              {otherParticipants.map((participant, index) => (
                 <div
                   className={styles.sceneCell}
                   key={participant.id}
@@ -82,6 +92,7 @@ export function VideoGrid({
                       onParticipantVolumeChange(participant.id, volume)
                     }
                     participant={participant}
+                    movement={movement(index + 1)}
                     volume={participantVolumes[participant.id] ?? 1}
                   />
                 </div>
@@ -94,7 +105,7 @@ export function VideoGrid({
   }
 
   return (
-    <div className={styles.viewport} ref={containerRef}>
+    <div className={styles.viewport} ref={containerRef} data-tile-surface>
       <div
         className={styles.grid}
         style={{
@@ -103,7 +114,7 @@ export function VideoGrid({
           width: gridWidth,
         }}
       >
-        {participants.map((participant) => (
+        {participants.map((participant, slot) => (
           <div
             className={styles.cell}
             key={participant.id}
@@ -116,6 +127,7 @@ export function VideoGrid({
                 onParticipantVolumeChange(participant.id, volume)
               }
               participant={participant}
+              movement={movement(slot)}
               volume={participantVolumes[participant.id] ?? 1}
             />
           </div>

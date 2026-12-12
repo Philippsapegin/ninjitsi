@@ -1,4 +1,5 @@
 import { getStoredLocale, localize } from "@/lib/i18n";
+import type { RoomModulesAdmission } from "@/lib/roomModules";
 
 export interface RoomRecord {
   code: string;
@@ -23,6 +24,7 @@ interface RoomAdmissionResponse extends RoomResponse {
   jitsiToken: string | null;
   eventsToken?: string | null;
   widgetToken?: string | null;
+  modules?: RoomModulesAdmission;
 }
 
 export class RoomApiError extends Error {

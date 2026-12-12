@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { createBotApi } from "./bot-api.mjs";
 import { createWidgetApi } from "./widget-api.mjs";
 import { createProfileBackgrounds } from "./profile-backgrounds.mjs";
+import { createRoomModules, createSoundscapeClient } from "./room-modules.mjs";
 import {
   CapacityError,
   ConcurrencyGate,
@@ -184,6 +185,12 @@ const widgetApi = createWidgetApi({
   configuration:process.env.NINJITSI_WIDGETS??'[]',
   verifyAdmission:botApi.verifyWidgetAdmission,
   getRoom:code=>rooms.get(code),readJsonBody,json,
+});
+const soundscapeSecret = process.env.NINJITSI_SOUNDSCAPE_SECRET ?? jitsiJwtSecret;
+const roomModules = createRoomModules({
+  getRoom: code => rooms.get(code), verifyAdmission: botApi.verifyModulesAdmission, readJsonBody, json, issueJitsiToken,
+  soundscape: createSoundscapeClient(process.env.NINJITSI_SOUNDSCAPE_URL,
+    soundscapeSecret && createHash("sha256").update(`ninjitsi.soundscape:${soundscapeSecret}`).digest("hex")),
 });
 
 if (!["open", "token"].includes(jitsiAuthMode)) {
@@ -801,6 +808,7 @@ async function handleApi(request, response, pathname) {
       eventsToken: botApi.issueAdmission(room, body.displayName?.trim() ?? ""),
       widgetToken: widgetApi.enabled ? botApi.issueWidgetAdmission(room,body.displayName?.trim()??'') : null,
       jitsiToken: issueJitsiToken(room, body.displayName?.trim() ?? ""),
+      modules: botApi.issueModulesAdmission(room, body.displayName?.trim() ?? ""),
       room: publicRoom(room),
     });
     return true;
@@ -1033,6 +1041,7 @@ const server = createServer(async (request, response) => {
 
     if (await botApi.handle(request, response, url)) return;
     if (await widgetApi.handle(request, response, url)) return;
+    if (await roomModules.handle(request, response, url)) return;
     if (await profileBackgrounds.handle(request, response, url.pathname)) return;
 
     if (await handleApi(request, response, url.pathname)) {
@@ -1076,6 +1085,8 @@ const cleanupTimer = setInterval(() => {
 }, Math.min(roomTtlMs, 60 * 60 * 1_000));
 
 cleanupTimer.unref();
+const modulesTimer = setInterval(() => void roomModules.maintain(), 4_000);
+modulesTimer.unref();
 
 server.listen(port, host, () => {
   console.log(`Ninjitsi server: http://localhost:${port}`);
@@ -1091,6 +1102,7 @@ async function shutdown(signal) {
 
   shuttingDown = true;
   clearInterval(cleanupTimer);
+  clearInterval(modulesTimer);
   console.log(`${signal}: finishing active requests`);
 
   const forcedExit = setTimeout(() => {

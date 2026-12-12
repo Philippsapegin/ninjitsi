@@ -315,3 +315,24 @@
     font-size: 12px;
   }
 }
+.tile[data-tile-dragging="true"] { z-index: 15; }
+
+.tileMoveHandle {
+  position: absolute;
+  z-index: 8;
+  top: 7px;
+  left: 7px;
+  display: grid;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid #ffffff26;
+  border-radius: 6px;
+  background: #10161dd9;
+  color: #e2e8ef;
+  cursor: grab;
+  touch-action: none;
+}
+
+.tileMoveHandle:active { cursor: grabbing; }

@@ -6,12 +6,14 @@ import {
 } from "react";
 import {
   MicOff,
+  Move,
   MonitorUp,
   ShieldCheck,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import type { ParticipantView } from "@/lib/jitsi/types";
+import { useTileMovement, type TileMovement } from "@/hooks/useTileMovement";
 import { useI18n } from "@/lib/i18n";
 import { VideoTrack } from "./MediaTrack";
 import styles from "./VideoTile.module.css";
@@ -22,6 +24,7 @@ interface VideoTileProps {
   onVolumeChange: (volume: number) => void;
   participant: ParticipantView;
   onStage?: boolean;
+  movement?: TileMovement;
   volume: number;
 }
 
@@ -75,11 +78,13 @@ export function VideoTile({
   onVolumeChange,
   participant,
   onStage = false,
+  movement,
   volume,
 }: VideoTileProps) {
   const { tr } = useI18n();
   const [volumeOpen, setVolumeOpen] = useState(false);
   const volumeControlRef = useRef<HTMLDivElement>(null);
+  const drag = useTileMovement(movement);
   const hasVisibleVideo =
     participant.videoTrack && !participant.videoMuted;
   const backgroundUrl = (onStage && participant.videoBackgroundStageUrl) || participant.videoBackgroundUrl;
@@ -108,6 +113,8 @@ export function VideoTile({
     <article
       className={styles.tile}
       data-video-tile
+      data-movable={movement ? true : undefined}
+      ref={element => { drag.bind(element); }}
       style={{
         background: tileColorGradient(
           participant.tileColor,
@@ -115,6 +122,12 @@ export function VideoTile({
         ),
       }}
     >
+      {movement && <button className={styles.tileMoveHandle} type="button"
+        aria-label={tr("Move video tile", "Переместить видеоплашку")} title={tr("Drag to move", "Перетащите плашку")}
+        onPointerDown={event => drag.start(event)} onPointerMove={event => drag.move(event)} onPointerUp={() => drag.finish(true)}
+        onLostPointerCapture={() => drag.finish(false)}>
+        <Move size={15} aria-hidden="true" />
+      </button>}
       {hasVisibleVideo ? (
         <div
           className={`${styles.video} ${

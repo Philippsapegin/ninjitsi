@@ -126,6 +126,8 @@ export interface ParticipantView {
   isLocal: boolean;
   isModerator: boolean;
   isScreenSharing: boolean;
+  roomModuleMember?: string;
+  soundscapeSource?: string;
   tileColor: string;
   videoBackgroundEnabled: boolean;
   videoBackgroundUrl?: string;
@@ -140,6 +142,7 @@ export interface ChatMessage {
   avatarUrl?: string;
   id: string;
   isPrivate?: boolean;
+  isScoped?: boolean;
   isLocal: boolean;
   recipientIds?: string[];
   recipientNames?: string[];

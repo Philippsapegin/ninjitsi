@@ -55,6 +55,8 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-1}
       NINJITSI_BOTS: ${NINJITSI_BOTS:-[]}
       NINJITSI_WIDGETS: ${NINJITSI_WIDGETS:-[]}
+      NINJITSI_SOUNDSCAPE_URL: http://soundscape:8090
+      NINJITSI_SOUNDSCAPE_SECRET: ${NINJITSI_SOUNDSCAPE_SECRET:-${JITSI_JWT_SECRET}}
     ports:
       - "${NINJITSI_PORT:-127.0.0.1:3000}:8080"
     init: true
@@ -76,5 +78,29 @@ services:
         max-size: 10m
         max-file: "5"
 
+  soundscape:
+    image: ninjitsi-soundscape:latest
+    build:
+      context: .
+      target: soundscape
+    environment:
+      JITSI_URL: ${NINJITSI_SOUNDSCAPE_JITSI_URL:-${JITSI_URL:-http://localhost:8000}}
+      NINJITSI_SOUNDSCAPE_SECRET: ${NINJITSI_SOUNDSCAPE_SECRET:-${JITSI_JWT_SECRET}}
+      HOME: /tmp
+    init: true
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 768m
+    pids_limit: 300
+    tmpfs:
+      - /tmp:size=192m,mode=1777,nosuid,nodev
+    volumes:
+      - soundscape-library:/sounds:ro
+
 volumes:
   ninjitsi-data:
+  soundscape-library:

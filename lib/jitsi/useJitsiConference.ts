@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useJitsiServerUrl } from "@/lib/runtimeConfig";
 import { getStoredLocale, localize } from "@/lib/i18n";
+import { ROOM_MODULE_MEMBER, SOUNDSCAPE_SOURCE } from "@/lib/roomModules";
 import {
   DEFAULT_PROFILE_TILE_COLOR,
   MAX_VIDEO_BACKGROUND_FILE_SIZE,
@@ -50,6 +51,7 @@ export interface JoinOptions {
   jitsiToken?: string | null;
   password: string;
   profileId: string;
+  roomModuleMember?: string;
   startAudioMuted: boolean;
   startVideoMuted: boolean;
   tileColor: string;
@@ -80,11 +82,13 @@ interface ConferenceController {
   sendChatAttachment: (
     file: File,
     recipientIds?: string[],
+    scopedIds?: string[],
   ) => Promise<void>;
   sendChatMessage: (
     text: string,
     recipientIds?: string[],
     replyTo?: ChatReplyReference,
+    scopedIds?: string[],
   ) => void;
   setAudioInputDevice: (deviceId: string) => Promise<void>;
   setAudioOutputDevice: (deviceId: string) => Promise<void>;
@@ -111,6 +115,7 @@ const ATTACHMENT_DATA_MESSAGE_TYPE = "ninjitsi.attachment-data.v2";
 const CHAT_TEXT_MESSAGE_PREFIX = "__ninjitsi_chat_v2__:";
 const PING_MESSAGE_PREFIX = "__ninjitsi_ping_v1__:";
 const PRIVATE_CHAT_MESSAGE_TYPE = "ninjitsi.private-chat.v1";
+const SCOPED_CHAT_MESSAGE_TYPE = "ninjitsi.scoped-chat.v1";
 const VIDEO_BACKGROUND_MESSAGE_TYPE = "ninjitsi.video-background.v1";
 const VIDEO_BACKGROUND_ENABLED_PROPERTY = "ninjitsiVideoBackgroundEnabled";
 const MICROPHONE_MUTED_PROPERTY = "ninjitsiMicrophoneMuted";
@@ -160,6 +165,7 @@ type AttachmentWireMessage =
 
 interface AttachmentDataWireMessage {
   attachment: AttachmentWireMessage;
+  scoped?: boolean;
   recipientIds: string[];
   recipientNames: string[];
   timestamp: number;
@@ -171,6 +177,7 @@ interface IncomingAttachment {
   chunks: string[];
   id: string;
   isPrivate: boolean;
+  isScoped: boolean;
   mimeType: string;
   name: string;
   recipientIds: string[];
@@ -225,7 +232,7 @@ interface PrivateChatWireMessage {
   recipientIds: string[];
   recipientNames: string[];
   timestamp: number;
-  type: typeof PRIVATE_CHAT_MESSAGE_TYPE;
+  type: typeof PRIVATE_CHAT_MESSAGE_TYPE | typeof SCOPED_CHAT_MESSAGE_TYPE;
 }
 
 interface ChatTextWireMessage {
@@ -347,6 +354,7 @@ function parseAttachmentDataWireMessage(
 
   return {
     attachment,
+    scoped: "scoped" in payload && payload.scoped === true,
     recipientIds:
       "recipientIds" in payload && Array.isArray(payload.recipientIds)
         ? payload.recipientIds
@@ -369,13 +377,16 @@ function deliverAttachmentDataWireMessage(
   attachment: AttachmentWireMessage,
   recipients: Array<{ id: string; name: string }>,
   timestamp: number,
+  scoped = false,
 ) {
+  if (scoped && !recipients.length) return true;
   if (!conference.sendMessage) {
     return false;
   }
 
   const payload: AttachmentDataWireMessage = {
     attachment,
+    scoped: scoped || undefined,
     recipientIds: recipients.map((recipient) => recipient.id),
     recipientNames: recipients.map((recipient) => recipient.name),
     timestamp,
@@ -646,7 +657,7 @@ function parsePrivateChatWireMessage(
     !payload ||
     typeof payload !== "object" ||
     !("type" in payload) ||
-    payload.type !== PRIVATE_CHAT_MESSAGE_TYPE ||
+    (payload.type !== PRIVATE_CHAT_MESSAGE_TYPE && payload.type !== SCOPED_CHAT_MESSAGE_TYPE) ||
     !("message" in payload) ||
     typeof payload.message !== "string" ||
     !("timestamp" in payload) ||
@@ -669,7 +680,7 @@ function parsePrivateChatWireMessage(
       .filter((name): name is string => typeof name === "string")
       .slice(0, 30),
     timestamp: payload.timestamp,
-    type: PRIVATE_CHAT_MESSAGE_TYPE,
+    type: payload.type,
   };
 }
 
@@ -678,9 +689,10 @@ function deliverChatWireMessage(
   message: string,
   recipients: Array<{ id: string; name: string }>,
   timestamp: number,
+  scoped = false,
 ) {
   if (recipients.length === 0) {
-    conference.sendTextMessage?.(message);
+    if (!scoped) conference.sendTextMessage?.(message);
     return;
   }
 
@@ -689,7 +701,7 @@ function deliverChatWireMessage(
     recipientIds: recipients.map((recipient) => recipient.id),
     recipientNames: recipients.map((recipient) => recipient.name),
     timestamp,
-    type: PRIVATE_CHAT_MESSAGE_TYPE,
+    type: scoped ? SCOPED_CHAT_MESSAGE_TYPE : PRIVATE_CHAT_MESSAGE_TYPE,
   };
 
   recipients.forEach((recipient) => {
@@ -876,6 +888,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
   const localIdRef = useRef("local");
   const localNameRef = useRef(ui("You", "Вы"));
   const localAvatarRef = useRef("");
+  const localModuleMemberRef = useRef<string | undefined>(undefined);
   const localTileColorRef = useRef(DEFAULT_PROFILE_TILE_COLOR);
   const localVideoBackgroundDataRef = useRef("");
   const localVideoBackgroundGridRef = useRef("");
@@ -1171,6 +1184,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
           isLocal: false,
           isModerator: participant.getRole() === "moderator",
           isScreenSharing,
+          roomModuleMember: String(participant.getProperty?.(ROOM_MODULE_MEMBER) ?? "") || undefined,
+          soundscapeSource: String(participant.getProperty?.(SOUNDSCAPE_SOURCE) ?? "") || undefined,
           tileColor: normalizeProfileTileColor(
             participant.getProperty?.(TILE_COLOR_PROPERTY),
           ),
@@ -1226,6 +1241,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
         isLocal: true,
         isModerator: conference.isModerator(),
         isScreenSharing: localVideo?.getVideoType?.() === "desktop",
+        roomModuleMember: localModuleMemberRef.current,
         tileColor: localTileColorRef.current,
         videoBackgroundEnabled: videoBackgroundEnabledRef.current,
         videoBackgroundUrl: videoBackgroundEnabledRef.current
@@ -1551,6 +1567,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
       setError(null);
       localNameRef.current = options.displayName;
       localAvatarRef.current = options.avatarDataUrl;
+      localModuleMemberRef.current = options.roomModuleMember;
       localTileColorRef.current = normalizeProfileTileColor(options.tileColor);
       cameraOffIntentRef.current = options.startVideoMuted;
       publishedCameraOffRef.current = null;
@@ -1729,6 +1746,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             localIdRef.current =
               conference.myUserId?.() || localIdRef.current;
             conference.setDisplayName(options.displayName);
+            if (options.roomModuleMember) conference.setLocalParticipantProperty?.(ROOM_MODULE_MEMBER, options.roomModuleMember);
             conference.setLocalParticipantProperty?.(SESSION_PROPERTY, JSON.stringify(nextParticipantSession(roomName)));
             conference.setLocalParticipantProperty?.(SCREEN_SHARING_PROPERTY, "false");
             applyReceiveVideoPolicy(conference);
@@ -1861,6 +1879,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
               isPrivate = false,
               recipientIds: string[] = [],
               recipientNames: string[] = [],
+              isScoped = false,
             ) => {
               if (rawSenderId === localIdRef.current) {
                 return;
@@ -1959,6 +1978,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                     chunks: new Array(wireMessage.totalChunks),
                     id: wireMessage.id,
                     isPrivate,
+                    isScoped,
                     mimeType:
                       wireMessage.mimeType || "application/octet-stream",
                     name:
@@ -2019,6 +2039,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                       id: `attachment-${transfer.id}`,
                       isLocal: false,
                       isPrivate: transfer.isPrivate,
+                      isScoped: transfer.isScoped,
                       recipientIds: transfer.recipientIds,
                       recipientNames: transfer.recipientNames,
                       senderId: rawSenderId,
@@ -2046,6 +2067,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                     `${rawSenderId}-${timestamp}-${messages.length}`,
                   isLocal: false,
                   isPrivate,
+                  isScoped,
                   recipientIds,
                   recipientNames,
                   replyTo: chatText.replyTo,
@@ -2167,9 +2189,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
                         attachmentMessagePayload.attachment,
                       ),
                       attachmentMessagePayload.timestamp,
-                      attachmentMessagePayload.recipientIds.length > 0,
+                      !attachmentMessagePayload.scoped && attachmentMessagePayload.recipientIds.length > 0,
                       attachmentMessagePayload.recipientIds,
                       attachmentMessagePayload.recipientNames,
+                      attachmentMessagePayload.scoped,
                     );
                     return;
                   }
@@ -2185,9 +2208,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
                     senderId,
                     privateMessage.message,
                     privateMessage.timestamp,
-                    true,
+                    privateMessage.type === PRIVATE_CHAT_MESSAGE_TYPE,
                     privateMessage.recipientIds,
                     privateMessage.recipientNames,
+                    privateMessage.type === SCOPED_CHAT_MESSAGE_TYPE,
                   );
                 },
               );
@@ -3142,6 +3166,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
       rawText: string,
       recipientIds: string[] = [],
       replyTo?: ChatReplyReference,
+      scopedIds?: string[],
     ) => {
       const text = rawText.trim();
 
@@ -3150,7 +3175,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
       }
 
       const conference = conferenceRef.current;
-      const requestedRecipientIds = new Set(recipientIds);
+      const isPrivate = recipientIds.length > 0;
+      const isScoped = !isPrivate && scopedIds !== undefined;
+      const requestedRecipientIds = new Set(isScoped ? scopedIds : recipientIds);
       const recipients = participants
         .filter(
           (participant) =>
@@ -3161,7 +3188,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
           id: participant.id,
           name: participant.displayName,
         }));
-      const isPrivate = requestedRecipientIds.size > 0;
 
       if (isPrivate && recipients.length === 0) {
         setError(
@@ -3175,7 +3201,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
       if (
         !isDemo &&
-        (isPrivate
+        (isPrivate || isScoped
           ? !conference?.sendMessage &&
             !conference?.sendEndpointMessage
           : !conference?.sendTextMessage)
@@ -3205,6 +3231,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
           chatTextMessage(text, messageId, replyTo),
           recipients,
           timestamp,
+          isScoped,
         );
       }
       setChatMessages((messages) => [
@@ -3214,6 +3241,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
           id: messageId,
           isLocal: true,
           isPrivate,
+          isScoped,
           recipientIds: recipients.map((recipient) => recipient.id),
           recipientNames: recipients.map((recipient) => recipient.name),
           replyTo: normalizeReplyReference(replyTo),
@@ -3228,7 +3256,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
   );
 
   const sendChatAttachment = useCallback(
-    async (file: File, recipientIds: string[] = []) => {
+    async (file: File, recipientIds: string[] = [], scopedIds?: string[]) => {
       if (file.size > MAX_CHAT_ATTACHMENT_SIZE) {
         setError(
           ui(
@@ -3240,7 +3268,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
       }
 
       const conference = conferenceRef.current;
-      const requestedRecipientIds = new Set(recipientIds);
+      const isPrivate = recipientIds.length > 0;
+      const isScoped = !isPrivate && scopedIds !== undefined;
+      const requestedRecipientIds = new Set(isScoped ? scopedIds : recipientIds);
       const recipients = participants
         .filter(
           (participant) =>
@@ -3251,7 +3281,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
           id: participant.id,
           name: participant.displayName,
         }));
-      const isPrivate = requestedRecipientIds.size > 0;
 
       if (isPrivate && recipients.length === 0) {
         setError(
@@ -3265,7 +3294,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
       if (
         !isDemo &&
-        (isPrivate
+        (isPrivate || isScoped
           ? !conference?.sendMessage &&
             !conference?.sendEndpointMessage
           : !conference?.sendTextMessage)
@@ -3310,6 +3339,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             id: `attachment-${attachmentId}`,
             isLocal: true,
             isPrivate,
+            isScoped,
             recipientIds: recipients.map((recipient) => recipient.id),
             recipientNames: recipients.map((recipient) => recipient.name),
             senderId: localIdRef.current,
@@ -3319,7 +3349,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
           },
         ]);
 
-        if (isDemo) {
+        if (isDemo || (isScoped && !recipients.length)) {
           return;
         }
 
@@ -3366,6 +3396,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
               wireMessages[index],
               recipients,
               timestamp,
+              isScoped,
             )
           ) {
             sentThroughDataChannel = false;
@@ -3393,6 +3424,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
               }),
               recipients,
               timestamp,
+              isScoped,
             );
 
             if (index > 0 && index % 20 === 0) {

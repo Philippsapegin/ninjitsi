@@ -91,6 +91,10 @@
   height: 100%;
 }
 
+.sceneCell:has(> [data-movable]) {
+  overflow: visible;
+}
+
 @media (max-width: 1039px) {
   .viewport {
     display: block;

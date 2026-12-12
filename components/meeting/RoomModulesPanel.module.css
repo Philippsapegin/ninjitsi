@@ -1,0 +1,47 @@
+.panel {
+  position: fixed;
+  left: 16px;
+  bottom: 86px;
+  z-index: 20;
+  display: grid;
+  gap: 2px;
+  padding: 3px 6px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
+  background: #171d23;
+  box-shadow: 0 6px 20px #0006;
+}
+
+.grip {
+  display: grid;
+  height: 15px;
+  place-items: center;
+  color: #aeb5bb;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.grip:active { cursor: grabbing; }
+.controls { display: flex; gap: 3px; }
+.control { display: grid; justify-items: center; gap: 4px; }
+
+.control button {
+  display: grid;
+  width: 31px;
+  height: 29px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #dce1e6;
+  cursor: pointer;
+}
+
+.control button:hover { background: #343c46; }
+.control button[aria-pressed="true"] { background: #324129; color: var(--accent); }
+.indicator { width: 5px; height: 5px; border-radius: 50%; background: #657079; }
+.indicator[data-module-status="connected"] { background: var(--accent); }
+.indicator[data-module-status="connecting"] { background: #ffd269; }
+.indicator[data-module-status="unavailable"] { background: #fa8d8d; }
