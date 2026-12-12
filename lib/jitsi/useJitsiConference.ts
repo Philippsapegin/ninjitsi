@@ -18,7 +18,7 @@ import {
 import { isNoiseSuppressionSupported } from "./noiseSuppression";
 import { createLocalTrack, isMediaPermissionError } from "./mediaDevices";
 import { CameraOperations } from "./cameraOperations";
-import { PROFILE_BACKGROUND_ASSET_PROPERTY, RoomProfileBackgrounds } from "./profileBackgrounds";
+import { PROFILE_BACKGROUND_ASSET_PROPERTY, PROFILE_BACKGROUND_STAGE_PROPERTY, RoomProfileBackgrounds } from "./profileBackgrounds";
 import {
   applyReceiveVideoPolicy,
   CAMERA_OFF_PROPERTY,
@@ -44,6 +44,7 @@ import type {
 export interface JoinOptions {
   avatarDataUrl: string;
   backgroundToken?: string | null;
+  refreshBackgroundToken?: (signal: AbortSignal) => Promise<string | null | undefined>;
   displayName: string;
   isCreator: boolean;
   jitsiToken?: string | null;
@@ -53,6 +54,7 @@ export interface JoinOptions {
   startVideoMuted: boolean;
   tileColor: string;
   videoBackgroundDataUrl: string;
+  videoBackgroundGridDataUrl?: string;
   videoBackgroundRevision: string;
 }
 
@@ -89,6 +91,7 @@ interface ConferenceController {
   setNoiseSuppressionEnabled: (enabled: boolean) => Promise<void>;
   setVideoInputDevice: (deviceId: string) => Promise<void>;
   setVideoBackgroundEnabled: (enabled: boolean) => Promise<void>;
+  setBackgroundFocus: (participantId: string | null) => void;
   join: (options: JoinOptions) => Promise<void>;
   leave: () => Promise<void>;
   participants: ParticipantView[];
@@ -490,7 +493,7 @@ async function sendVideoBackground(
   if (
     !revision ||
     dataUrl.length > MAX_VIDEO_BACKGROUND_DATA_LENGTH ||
-    !/^data:image\/(?:gif|jpeg|png);base64,/i.test(dataUrl)
+    !/^data:image\/(?:gif|jpeg|png|webp);base64,/i.test(dataUrl)
   ) {
     return false;
   }
@@ -875,8 +878,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
   const localAvatarRef = useRef("");
   const localTileColorRef = useRef(DEFAULT_PROFILE_TILE_COLOR);
   const localVideoBackgroundDataRef = useRef("");
+  const localVideoBackgroundGridRef = useRef("");
   const localVideoBackgroundRevisionRef = useRef("");
   const profileBackgroundsRef = useRef<RoomProfileBackgrounds | null>(null);
+  const backgroundFocusRef = useRef<string | null>(null);
   const videoBackgroundEnabledRef = useRef(false);
   const videoBackgroundChannelOpenRef = useRef(false);
   const dominantSpeakerRef = useRef<string | null>(null);
@@ -1140,6 +1145,14 @@ export function useJitsiConference(roomName: string): ConferenceController {
         const isScreenSharing = videoTrack?.getVideoType?.() === "desktop";
         const cameraOff = participant.getProperty?.(CAMERA_OFF_PROPERTY);
         const microphoneMuted = participant.getProperty?.(MICROPHONE_MUTED_PROPERTY);
+        const videoMuted = isScreenSharing
+          ? videoTrack.isMuted()
+          : isCameraOff(videoTrack, cameraOff === "true" ||
+              (cameraOff === undefined && participant.isVideoMuted()));
+        const stageBackground = videoBackgroundEnabled && profileBackgrounds?.get(
+          participant.getProperty?.(PROFILE_BACKGROUND_STAGE_PROPERTY), activeBackgrounds,
+          backgroundFocusRef.current === participant.getId() && (!videoTrack || videoMuted),
+        );
 
         return {
           audioMuted: microphoneMuted === "true" ||
@@ -1167,10 +1180,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
             receivedBackground?.revision === videoBackgroundRevision
               ? receivedBackground.dataUrl
               : undefined),
-          videoMuted: isScreenSharing
-            ? videoTrack.isMuted()
-            : isCameraOff(videoTrack, cameraOff === "true" ||
-                (cameraOff === undefined && participant.isVideoMuted())),
+          videoBackgroundStageUrl: stageBackground || undefined,
+          videoMuted,
           videoTrack,
         };
       });
@@ -1218,8 +1229,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
         tileColor: localTileColorRef.current,
         videoBackgroundEnabled: videoBackgroundEnabledRef.current,
         videoBackgroundUrl: videoBackgroundEnabledRef.current
-          ? localVideoBackgroundDataRef.current
+          ? localVideoBackgroundGridRef.current
           : undefined,
+        videoBackgroundStageUrl: localVideoBackgroundDataRef.current,
         videoMuted: localVideo?.getVideoType?.() === "desktop" ? localVideo.isMuted() : videoMuted,
         videoTrack: localVideo,
       },
@@ -1245,20 +1257,31 @@ export function useJitsiConference(roomName: string): ConferenceController {
     queueMicrotask(syncParticipants);
   }, [syncParticipants]);
 
+  const setBackgroundFocus = useCallback((participantId: string | null) => {
+    backgroundFocusRef.current = participantId;
+    syncParticipants();
+  }, [syncParticipants]);
+
   const publishHostedBackground = useCallback(async (conference: JitsiConferenceLike) => {
     const backgrounds = profileBackgroundsRef.current;
     if (!backgrounds || !videoBackgroundEnabledRef.current) return;
+    const isCurrent = () => conferenceRef.current === conference && profileBackgroundsRef.current === backgrounds &&
+      videoBackgroundEnabledRef.current;
+    const grid = localVideoBackgroundGridRef.current;
+    const stage = localVideoBackgroundDataRef.current;
     try {
-      const asset = await backgrounds.publish(localVideoBackgroundDataRef.current);
-      if (conferenceRef.current !== conference || profileBackgroundsRef.current !== backgrounds) return;
-      if (asset) {
-        conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY, asset);
-      } else {
-        throw new Error("Missing profile background asset");
+      const asset = await backgrounds.publish(grid);
+      if (!isCurrent()) return;
+      if (!asset) throw new Error("Missing profile background asset");
+      conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY, asset);
+      if (stage !== grid) {
+        const stageAsset = await backgrounds.publish(stage);
+        if (stageAsset && isCurrent()) {
+          conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_STAGE_PROPERTY, stageAsset);
+        }
       }
     } catch {
-      if (conferenceRef.current === conference && profileBackgroundsRef.current === backgrounds &&
-          videoBackgroundEnabledRef.current) {
+      if (isCurrent()) {
         setError(ui(
           "The video background could not be sent to the meeting.",
           "Не удалось отправить видеофон участникам встречи.",
@@ -1535,6 +1558,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
       publishedMicrophoneMutedRef.current = null;
       localVideoBackgroundDataRef.current =
         options.videoBackgroundDataUrl || "";
+      localVideoBackgroundGridRef.current = options.videoBackgroundGridDataUrl || localVideoBackgroundDataRef.current;
       localVideoBackgroundRevisionRef.current =
         options.videoBackgroundDataUrl
           ? options.videoBackgroundRevision.slice(0, 180)
@@ -1564,12 +1588,13 @@ export function useJitsiConference(roomName: string): ConferenceController {
           options.displayName,
           options.avatarDataUrl,
           options.tileColor,
-          options.videoBackgroundDataUrl,
+          localVideoBackgroundGridRef.current,
         );
 
         demoParticipants[0].audioMuted = options.startAudioMuted || pushToTalkModeRef.current;
         demoParticipants[0].videoMuted = options.startVideoMuted;
         demoParticipants[0].videoBackgroundEnabled = videoBackgroundEnabledRef.current;
+        demoParticipants[0].videoBackgroundStageUrl = localVideoBackgroundDataRef.current;
         setParticipants(demoParticipants);
         audioIntentRef.current = demoParticipants[0].audioMuted;
         setIsAudioMuted(demoParticipants[0].audioMuted);
@@ -1696,7 +1721,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
             conferenceRef.current = conference;
             profileBackgroundsRef.current = options.backgroundToken
-              ? new RoomProfileBackgrounds(roomName, options.backgroundToken, syncParticipants)
+              ? new RoomProfileBackgrounds(roomName, options.backgroundToken, syncParticipants, options.refreshBackgroundToken)
               : null;
             if (profileBackgroundsRef.current) {
               conference.setLocalParticipantProperty?.(PROFILE_BACKGROUND_ASSET_PROPERTY, "supported");
@@ -2117,7 +2142,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
                       if (
                         dataUrl.length > MAX_VIDEO_BACKGROUND_DATA_LENGTH ||
-                        !/^data:image\/(?:gif|jpeg|png);base64,/i.test(dataUrl)
+                        !/^data:image\/(?:gif|jpeg|png|webp);base64,/i.test(dataUrl)
                       ) {
                         return;
                       }
@@ -3083,7 +3108,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                   ...participant,
                   videoBackgroundEnabled: enabled,
                   videoBackgroundUrl: enabled
-                    ? localVideoBackgroundDataRef.current
+                    ? localVideoBackgroundGridRef.current
                     : undefined,
                 }
               : participant,
@@ -3411,6 +3436,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
     incomingVideoBackgroundsRef.current.clear();
     remoteVideoBackgroundsRef.current.clear();
     localVideoBackgroundDataRef.current = "";
+    localVideoBackgroundGridRef.current = "";
     localVideoBackgroundRevisionRef.current = "";
     videoBackgroundEnabledRef.current = false;
     videoBackgroundChannelOpenRef.current = false;
@@ -3494,5 +3520,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
     videoInputId,
     videoBackgroundAvailable,
     videoBackgroundEnabled,
+    setBackgroundFocus,
   };
 }

@@ -1,4 +1,6 @@
 import { getStoredLocale, localize } from "./i18n";
+import { backgroundDataBlob, MAX_VIDEO_BACKGROUND_SOURCE_SIZE, optimizeProfileBackground, type ProfileBackgroundImages } from "./profileBackgroundImage";
+export { MAX_VIDEO_BACKGROUND_FILE_SIZE } from "./profileBackgroundImage";
 
 export interface ClientProfile {
   avatarDataUrl: string;
@@ -15,18 +17,19 @@ export interface ProfileDraft {
   profileId: string;
   tileColor: string;
   videoBackgroundDataUrl?: string;
+  videoBackgroundGridDataUrl?: string;
   videoBackgroundRevision: string;
 }
 
 export interface SavedClientProfile extends ClientProfile {
   videoBackgroundDataUrl: string;
+  videoBackgroundGridDataUrl: string;
 }
 
 const PROFILES_KEY = "ninjitsi.profiles";
 const SELECTED_PROFILE_KEY = "ninjitsi.selectedProfile";
 const MAX_PROFILES = 12;
 const MAX_AVATAR_FILE_SIZE = 8 * 1024 * 1024;
-export const MAX_VIDEO_BACKGROUND_FILE_SIZE = 3 * 1024 * 1024;
 export const DEFAULT_PROFILE_TILE_COLOR = "#485D78";
 const AVATAR_SIZE = 128;
 const PROFILE_DATABASE = "ninjitsi.profile-assets";
@@ -100,7 +103,7 @@ async function accessStoredBackground<T>(
       );
       const request = action(transaction.objectStore(VIDEO_BACKGROUND_STORE));
 
-      request.addEventListener("success", () => resolve(request.result));
+      transaction.addEventListener("complete", () => resolve(request.result));
       request.addEventListener("error", () =>
         reject(request.error ?? new Error("Could not access profile storage.")),
       );
@@ -115,9 +118,9 @@ async function accessStoredBackground<T>(
   }
 }
 
-export async function readProfileBackground(profileId: string) {
+export async function readProfileBackground(profileId: string): Promise<ProfileBackgroundImages | null> {
   if (!profileId) {
-    return "";
+    return null;
   }
 
   try {
@@ -126,16 +129,30 @@ export async function readProfileBackground(profileId: string) {
       (store) => store.get(profileId),
     );
 
-    return typeof stored === "string" ? stored : "";
+    if (typeof stored?.dataUrl === "string" && typeof stored.gridDataUrl === "string") return stored;
+    if (typeof stored !== "string" || !stored) return null;
+    const optimized = await optimizeProfileBackground(backgroundDataBlob(stored))
+      .catch(() => ({ dataUrl: stored, gridDataUrl: stored }));
+    if (optimized.gridDataUrl !== stored || optimized.dataUrl !== stored) {
+      // Upgrade older IndexedDB records without overwriting a concurrent profile edit.
+      await accessStoredBackground("readwrite", store => {
+        const current = store.get(profileId);
+        current.addEventListener("success", () => {
+          if (current.result === stored) store.put(optimized, profileId);
+        });
+        return current;
+      }).catch(() => undefined);
+    }
+    return optimized;
   } catch {
-    return "";
+    return null;
   }
 }
 
-async function storeProfileBackground(profileId: string, dataUrl: string) {
-  if (dataUrl) {
+async function storeProfileBackground(profileId: string, images: ProfileBackgroundImages | null) {
+  if (images) {
     await accessStoredBackground("readwrite", (store) =>
-      store.put(dataUrl, profileId),
+      store.put(images, profileId),
     );
   } else {
     await accessStoredBackground("readwrite", (store) =>
@@ -149,7 +166,7 @@ function removeStoredProfileBackground(profileId: string) {
     return;
   }
 
-  void storeProfileBackground(profileId, "").catch(() => undefined);
+  void storeProfileBackground(profileId, null).catch(() => undefined);
 }
 
 export function readClientProfiles(): ClientProfile[] {
@@ -234,12 +251,10 @@ export async function saveClientProfile(
   const id = draft.profileId || createProfileId();
   const previousProfile = profiles.find((profile) => profile.id === id);
   const suppliedBackground = draft.videoBackgroundDataUrl;
-  const videoBackgroundDataUrl =
-    suppliedBackground ??
-    (previousProfile?.videoBackgroundRevision
-      ? await readProfileBackground(id)
-      : "");
-  let videoBackgroundRevision = videoBackgroundDataUrl
+  const images = suppliedBackground === undefined
+    ? (previousProfile?.videoBackgroundRevision ? await readProfileBackground(id) : null)
+    : suppliedBackground ? { dataUrl: suppliedBackground, gridDataUrl: draft.videoBackgroundGridDataUrl || suppliedBackground } : null;
+  const videoBackgroundRevision = images
     ? draft.videoBackgroundRevision ||
       previousProfile?.videoBackgroundRevision ||
       createBackgroundRevision()
@@ -250,7 +265,7 @@ export async function saveClientProfile(
     (Boolean(suppliedBackground) || Boolean(previousProfile?.videoBackgroundRevision))
   ) {
     try {
-      await storeProfileBackground(id, suppliedBackground);
+      await storeProfileBackground(id, images);
     } catch {
       throw new Error(
         localize(
@@ -260,8 +275,6 @@ export async function saveClientProfile(
         ),
       );
     }
-  } else if (videoBackgroundRevision && !videoBackgroundDataUrl) {
-    videoBackgroundRevision = "";
   }
 
   const profile: ClientProfile = {
@@ -286,7 +299,7 @@ export async function saveClientProfile(
     }
   }
 
-  return { ...profile, videoBackgroundDataUrl };
+  return { ...profile, videoBackgroundDataUrl: images?.dataUrl ?? "", videoBackgroundGridDataUrl: images?.gridDataUrl ?? "" };
 }
 
 export function deleteClientProfile(profileId: string): ClientProfile | null {
@@ -322,40 +335,6 @@ export function profileToDraft(profile: ClientProfile): ProfileDraft {
   };
 }
 
-function readFileAsDataUrl(file: File) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-
-    reader.addEventListener("load", () => {
-      if (typeof reader.result === "string") {
-        resolve(reader.result);
-      } else {
-        reject(new Error("Could not read the image."));
-      }
-    });
-    reader.addEventListener("error", () =>
-      reject(reader.error ?? new Error("Could not read the image.")),
-    );
-    reader.readAsDataURL(file);
-  });
-}
-
-function verifyImage(dataUrl: string) {
-  return new Promise<void>((resolve, reject) => {
-    const image = new Image();
-
-    image.addEventListener("load", () =>
-      image.naturalWidth > 0 && image.naturalHeight > 0
-        ? resolve()
-        : reject(new Error("The image has no dimensions.")),
-    );
-    image.addEventListener("error", () =>
-      reject(new Error("Could not decode the image.")),
-    );
-    image.src = dataUrl;
-  });
-}
-
 export async function prepareVideoBackground(file: File) {
   if (!ALLOWED_VIDEO_BACKGROUND_TYPES.has(file.type)) {
     throw new Error(
@@ -367,21 +346,18 @@ export async function prepareVideoBackground(file: File) {
     );
   }
 
-  if (file.size > MAX_VIDEO_BACKGROUND_FILE_SIZE) {
+  if (file.size > MAX_VIDEO_BACKGROUND_SOURCE_SIZE) {
     throw new Error(
       localize(
         getStoredLocale(),
-        "The background file must not exceed 3 MB",
-        "Файл фона не должен превышать 3 МБ",
+        "The source background file must not exceed 32 MB",
+        "Исходный файл фона не должен превышать 32 МБ",
       ),
     );
   }
 
-  const dataUrl = await readFileAsDataUrl(file);
-
-  await verifyImage(dataUrl);
   return {
-    dataUrl,
+    ...await optimizeProfileBackground(file),
     revision: createBackgroundRevision(),
   };
 }

@@ -1,4 +1,8 @@
+import { backgroundDataBlob } from "../profileBackgroundImage";
+
 export const PROFILE_BACKGROUND_ASSET_PROPERTY = "ninjitsiProfileBackgroundAsset";
+export const PROFILE_BACKGROUND_STAGE_PROPERTY = "ninjitsiProfileBackgroundStageAsset";
+const ASSET_ID = /^[a-f0-9]{64}$/;
 
 function waitForRetry(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
@@ -16,11 +20,27 @@ function waitForRetry(ms: number, signal: AbortSignal) {
 export class RoomProfileBackgrounds {
   private readonly lifetime = new AbortController();
   private readonly base: string;
-  private readonly images = new Map<string, { controller: AbortController; url?: string }>();
-  private upload?: Promise<string | undefined>;
+  private readonly images = new Map<string, { controller: AbortController; url?: string; retryAt?: number }>();
+  private readonly uploads = new Map<string, Promise<string | undefined>>();
+  private refresh?: Promise<string | null | undefined>;
 
-  constructor(room: string, private readonly token: string, private readonly onImage: () => void) {
+  constructor(
+    room: string,
+    private token: string,
+    private readonly onImage: () => void,
+    private readonly refreshToken?: (signal: AbortSignal) => Promise<string | null | undefined>,
+  ) {
     this.base = "/api/rooms/" + encodeURIComponent(room) + "/profile-backgrounds";
+  }
+
+  private async renewToken(rejectedToken: string) {
+    if (rejectedToken !== this.token) return true;
+    if (!this.refreshToken) return false;
+    this.refresh ??= this.refreshToken(this.lifetime.signal).finally(() => { this.refresh = undefined; });
+    const token = await this.refresh;
+    if (!token || token === rejectedToken) return false;
+    this.token = token;
+    return true;
   }
 
   private async request<T>(
@@ -29,22 +49,30 @@ export class RoomProfileBackgrounds {
     body?: Blob,
     signal = this.lifetime.signal,
   ) {
+    let refreshed = false;
     for (let delay = 500; !signal.aborted; delay = Math.min(delay * 2, 15_000)) {
       const attempt = new AbortController();
       const abort = () => attempt.abort();
       const timer = setTimeout(abort, 30_000);
       signal.addEventListener("abort", abort, { once: true });
       try {
+        const token = this.token;
         const response = await fetch(url, {
           method: body ? "POST" : "GET",
           body,
-          headers: { Authorization: "Bearer " + this.token },
+          headers: { Authorization: "Bearer " + token },
           signal: attempt.signal,
         });
         if (response.ok) return await read(response);
         void response.body?.cancel().catch(() => {});
-        if (response.status === 507 ||
-            (response.status < 500 && response.status !== 408 && response.status !== 429)) return;
+        if (response.status === 401) {
+          if (refreshed || !await this.renewToken(token)) return;
+          refreshed = true;
+          continue;
+        }
+        const retryable = response.status === 408 || response.status === 429 ||
+          (!body && response.status === 404) || response.status >= 500;
+        if (!retryable) return;
       } catch {
         // A timeout or brief outage should not leave the participant with a permanently missing image.
       } finally {
@@ -56,35 +84,40 @@ export class RoomProfileBackgrounds {
   }
 
   async publish(dataUrl: string) {
-    if (!this.upload) {
-      const match = /^data:(image\/(?:png|jpeg|gif));base64,([a-z0-9+/=]+)$/i.exec(dataUrl);
-      if (!match) return;
-      const bytes = atob(match[2]);
-      const buffer = new Uint8Array(bytes.length);
-      for (let i = 0; i < bytes.length; i += 1) buffer[i] = bytes.charCodeAt(i);
-      this.upload = this.request(this.base, async (response) => {
+    let upload = this.uploads.get(dataUrl);
+    if (!upload) {
+      upload = this.request(this.base, async (response) => {
         const { asset } = await response.json();
-        return typeof asset === "string" && /^[a-f0-9]{64}$/.test(asset) ? asset : undefined;
-      }, new Blob([buffer], { type: match[1].toLowerCase() }));
+        if (typeof asset !== "string" || !ASSET_ID.test(asset)) throw Error("Missing background asset ID");
+        return asset;
+      }, backgroundDataBlob(dataUrl)).then((asset) => {
+        if (!asset) this.uploads.delete(dataUrl);
+        return asset;
+      });
+      this.uploads.set(dataUrl, upload);
     }
-    return this.upload;
+    return upload;
   }
 
-  get(asset: unknown, active: Set<string>) {
-    if (typeof asset !== "string" || !/^[a-f0-9]{64}$/.test(asset)) return;
+  get(asset: unknown, active: Set<string>, load = true) {
+    if (typeof asset !== "string" || !ASSET_ID.test(asset)) return;
     active.add(asset);
     let image = this.images.get(asset);
-    if (!image) {
-      const pending = { controller: new AbortController(), url: undefined as string | undefined };
+    if (load && (!image || (image.retryAt && Date.now() >= image.retryAt))) {
+      const pending: NonNullable<typeof image> = { controller: new AbortController() };
       image = pending;
       this.images.set(asset, pending);
       void this.request(this.base + "/" + asset, response => response.blob(), undefined, pending.controller.signal).then((blob) => {
-        if (!blob || pending.controller.signal.aborted) return;
+        if (pending.controller.signal.aborted) return;
+        if (!blob) {
+          pending.retryAt = Date.now() + 15_000;
+          return;
+        }
         pending.url = URL.createObjectURL(blob);
         this.onImage();
       });
     }
-    return image.url;
+    return image?.url;
   }
 
   retain(active: ReadonlySet<string>) {

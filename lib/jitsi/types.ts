@@ -129,6 +129,7 @@ export interface ParticipantView {
   tileColor: string;
   videoBackgroundEnabled: boolean;
   videoBackgroundUrl?: string;
+  videoBackgroundStageUrl?: string;
   videoMuted: boolean;
   videoTrack?: JitsiTrackLike;
 }

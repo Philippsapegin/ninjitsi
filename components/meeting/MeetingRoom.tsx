@@ -127,6 +127,11 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
       ? focusedParticipantId
       : null;
 
+  const { setBackgroundFocus } = conference;
+  useEffect(() => {
+    setBackgroundFocus(activeFocusedParticipantId);
+  }, [activeFocusedParticipantId, setBackgroundFocus]);
+
   useEffect(() => {
     if (!callIsActive || !("wakeLock" in navigator)) {
       return;
@@ -341,6 +346,14 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
         await conference.join({
           ...details,
           backgroundToken: admission.backgroundToken,
+          refreshBackgroundToken: async (signal) => {
+            try {
+              return (await authorizeRoom(roomName, details.password, details.displayName, signal)).backgroundToken;
+            } catch (error) {
+              if (error instanceof RoomApiError && [401, 403, 404].includes(error.status)) return null;
+              throw error;
+            }
+          },
           password: admission.room.passwordManagedByNin ? "" : details.password,
           jitsiToken: admission.jitsiToken,
         });

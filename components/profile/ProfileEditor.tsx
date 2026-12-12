@@ -104,6 +104,7 @@ export function ProfileEditor({
   const [dragActive, setDragActive] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const backgroundInputRef = useRef<HTMLInputElement>(null);
+  const backgroundRequestRef = useRef(0);
   const colorPickerRef = useRef<HTMLDivElement>(null);
   const initializedRef = useRef(false);
   const valueRef = useRef(value);
@@ -177,25 +178,29 @@ export function ProfileEditor({
   }
 
   async function chooseBackgroundFile(file: File) {
+    const request = ++backgroundRequestRef.current;
     setAssetError("");
     setBackgroundLoading(true);
 
     try {
       const prepared = await prepareVideoBackground(file);
+      if (request !== backgroundRequestRef.current) return;
 
       onChange({
         ...valueRef.current,
         videoBackgroundDataUrl: prepared.dataUrl,
+        videoBackgroundGridDataUrl: prepared.gridDataUrl,
         videoBackgroundRevision: prepared.revision,
       });
     } catch (caughtError) {
+      if (request !== backgroundRequestRef.current) return;
       setAssetError(
         caughtError instanceof Error
           ? caughtError.message
           : tr("Could not read the background", "Не удалось прочитать фон"),
       );
     } finally {
-      setBackgroundLoading(false);
+      if (request === backgroundRequestRef.current) setBackgroundLoading(false);
     }
   }
 
@@ -214,20 +219,21 @@ export function ProfileEditor({
 
     if (
       value.videoBackgroundDataUrl === undefined &&
+      !backgroundLoading &&
       value.profileId &&
       value.videoBackgroundRevision
     ) {
       setBackgroundLoading(true);
+      const request = ++backgroundRequestRef.current;
       const profileId = value.profileId;
-      const dataUrl = await readProfileBackground(profileId);
+      const images = await readProfileBackground(profileId);
 
-      if (valueRef.current.profileId === profileId) {
+      if (request !== backgroundRequestRef.current) return;
+      if (images && valueRef.current.profileId === profileId) {
         onChange({
           ...valueRef.current,
-          videoBackgroundDataUrl: dataUrl,
-          videoBackgroundRevision: dataUrl
-            ? valueRef.current.videoBackgroundRevision
-            : "",
+          videoBackgroundDataUrl: images.dataUrl,
+          videoBackgroundGridDataUrl: images.gridDataUrl,
         });
       }
       setBackgroundLoading(false);
@@ -278,6 +284,8 @@ export function ProfileEditor({
   }
 
   function selectProfile(profile: ClientProfile) {
+    backgroundRequestRef.current++;
+    setBackgroundLoading(false);
     setAssetError("");
     setBackgroundOpen(false);
     setColorOpen(false);
@@ -285,6 +293,8 @@ export function ProfileEditor({
   }
 
   function deleteSelectedProfile(profile: ClientProfile) {
+    backgroundRequestRef.current++;
+    setBackgroundLoading(false);
     const nextSelected = deleteClientProfile(profile.id);
     const nextProfiles = readClientProfiles();
 
@@ -299,6 +309,8 @@ export function ProfileEditor({
         <span>{tr("Profile", "Профиль")}</span>
         <button
           onClick={() => {
+            backgroundRequestRef.current++;
+            setBackgroundLoading(false);
             setAssetError("");
             setBackgroundOpen(false);
             setColorOpen(false);
@@ -583,15 +595,15 @@ export function ProfileEditor({
                   </strong>
                   <span>
                     {tr(
-                      "or click to choose · JPG, PNG, GIF · up to 3 MB",
-                      "или нажмите для выбора · JPG, PNG, GIF · до 3 МБ",
+                      "or click to choose · JPG, PNG, GIF · up to 32 MB",
+                      "или нажмите для выбора · JPG, PNG, GIF · до 32 МБ",
                     )}
                   </span>
                 </div>
               )}
               {value.videoBackgroundDataUrl && (
                 <span className={styles.replaceHint}>
-                  {tr(
+                  {backgroundLoading ? tr("Optimizing background…", "Оптимизируем фон…") : tr(
                     "Click or drop to replace",
                     "Нажмите или перетащите для замены",
                   )}
@@ -609,10 +621,13 @@ export function ProfileEditor({
               {value.videoBackgroundRevision && (
                 <button
                   onClick={() => {
+                    backgroundRequestRef.current++;
+                    setBackgroundLoading(false);
                     setAssetError("");
                     onChange({
                       ...valueRef.current,
                       videoBackgroundDataUrl: "",
+                      videoBackgroundGridDataUrl: "",
                       videoBackgroundRevision: "",
                     });
                   }}

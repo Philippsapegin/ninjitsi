@@ -115,12 +115,14 @@ export async function authorizeRoom(
   code: string,
   password: string,
   displayName: string,
+  signal?: AbortSignal,
 ): Promise<RoomAdmissionResponse> {
   return roomRequest<RoomAdmissionResponse>(
     `/api/rooms/${encodeURIComponent(code)}/join`,
     {
       body: JSON.stringify({ displayName, password }),
       method: "POST",
+      signal,
     },
   );
 }

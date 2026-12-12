@@ -44,6 +44,7 @@ export function JoinOverlay({
     tileColor: initialDetails.tileColor,
     videoBackgroundDataUrl:
       initialDetails.videoBackgroundDataUrl || undefined,
+    videoBackgroundGridDataUrl: initialDetails.videoBackgroundGridDataUrl,
     videoBackgroundRevision: initialDetails.videoBackgroundRevision,
   });
   const [password, setPassword] = useState(initialDetails.password);
@@ -81,6 +82,7 @@ export function JoinOverlay({
         startVideoMuted,
         tileColor: savedProfile.tileColor,
         videoBackgroundDataUrl: savedProfile.videoBackgroundDataUrl,
+        videoBackgroundGridDataUrl: savedProfile.videoBackgroundGridDataUrl,
         videoBackgroundRevision: savedProfile.videoBackgroundRevision,
       });
     } catch (caughtError) {

@@ -50,6 +50,7 @@ export function VideoGrid({
             <VideoTile
               activationLabel={`${tr("Return to the grid from", "Вернуть сетку из сцены")} ${focusedParticipant.displayName}`}
               onActivate={() => onParticipantClick(null)}
+              onStage
               onVolumeChange={(volume) =>
                 onParticipantVolumeChange(
                   focusedParticipant.id,

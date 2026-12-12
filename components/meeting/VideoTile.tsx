@@ -21,6 +21,7 @@ interface VideoTileProps {
   onActivate: () => void;
   onVolumeChange: (volume: number) => void;
   participant: ParticipantView;
+  onStage?: boolean;
   volume: number;
 }
 
@@ -73,6 +74,7 @@ export function VideoTile({
   onActivate,
   onVolumeChange,
   participant,
+  onStage = false,
   volume,
 }: VideoTileProps) {
   const { tr } = useI18n();
@@ -80,6 +82,7 @@ export function VideoTile({
   const volumeControlRef = useRef<HTMLDivElement>(null);
   const hasVisibleVideo =
     participant.videoTrack && !participant.videoMuted;
+  const backgroundUrl = (onStage && participant.videoBackgroundStageUrl) || participant.videoBackgroundUrl;
   const volumePercent = Math.round(volume * 100);
 
   useEffect(() => {
@@ -124,13 +127,13 @@ export function VideoTile({
           />
         </div>
       ) : participant.videoBackgroundEnabled &&
-        participant.videoBackgroundUrl ? (
+        backgroundUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           alt=""
           className={styles.videoBackground}
           data-video-background
-          src={participant.videoBackgroundUrl}
+          src={backgroundUrl}
         />
       ) : (
         <div className={styles.avatar} aria-hidden="true">

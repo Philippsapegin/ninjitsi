@@ -9,14 +9,16 @@ const MAX_IMAGES = 4_096;
 const MAX_ROOM_IMAGES = 96;
 const MAX_CONCURRENT_UPLOADS = 8;
 const IMAGE_PATH = /^\/api\/rooms\/([a-z0-9-]{1,80})\/profile-backgrounds(?:\/([a-f0-9]{64}))?$/;
-const IMAGE_FILE = /^([a-z0-9-]{1,80})_([a-f0-9]{64})\.(png|jpg|gif)$/;
-const mimeTypes = { png: "image/png", jpg: "image/jpeg", gif: "image/gif" };
+const IMAGE_FILE = /^([a-z0-9-]{1,80})_([a-f0-9]{64})\.(png|jpg|gif|webp)$/;
+const mimeTypes = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
 const pngHeader = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 function imageFormat(bytes) {
   if (bytes.subarray(0, 8).equals(pngHeader)) return "png";
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "jpg";
   if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString("ascii"))) return "gif";
+  if (bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+      bytes.subarray(8, 12).toString("ascii") === "WEBP") return "webp";
 }
 
 async function readImage(request) {
@@ -157,7 +159,7 @@ export async function createProfileBackgrounds({ directory, getRoom, verifyAdmis
       }
       const format = imageFormat(bytes);
       if (!format || mimeTypes[format] !== request.headers["content-type"]) {
-        json(response, 415, { error: "Use a PNG, JPEG, or GIF profile background." });
+        json(response, 415, { error: "Use a PNG, JPEG, GIF, or WebP profile background." });
         return true;
       }
       if (!roomIsLive(code)) {
