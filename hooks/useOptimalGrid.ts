@@ -108,7 +108,6 @@ export function useOptimalGrid(
     }
 
     const update = () => {
-      const bounds = container.getBoundingClientRect();
       const styles = window.getComputedStyle(container);
       const horizontalPadding =
         Number.parseFloat(styles.paddingLeft) +
@@ -119,8 +118,8 @@ export function useOptimalGrid(
 
       setMetrics(
         calculateGrid(
-          bounds.width - horizontalPadding,
-          bounds.height - verticalPadding,
+          container.clientWidth - horizontalPadding,
+          container.clientHeight - verticalPadding,
           itemCount,
           document.documentElement.clientWidth - horizontalPadding,
           window.matchMedia("(max-width: 1039px)").matches,
