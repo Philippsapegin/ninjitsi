@@ -33,6 +33,7 @@ import { useRoomApiEnabled } from "@/lib/runtimeConfig";
 import { playNinjitsiSound, prepareNinjitsiSounds } from "@/lib/sounds";
 import { DEFAULT_PROFILE_TILE_COLOR } from "@/lib/profiles";
 import { permits, subroomOf, type LayoutMode, type ModuleName, type Position, type RoomModulesAdmission } from "@/lib/roomModules";
+import { SAMPLE_PARALLAX } from "@/lib/roomParallax";
 import { AudioSinks } from "./AudioSinks";
 import { RoomWidgets } from "./RoomWidgets";
 import { RoomModulesPanel } from "./RoomModulesPanel";
@@ -78,6 +79,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const [moduleBackgroundToken, setModuleBackgroundToken] = useState<string | null>(null);
   const [moduleNotices, setModuleNotices] = useState<ChatMessage[]>([]);
   const [moduleError, setModuleError] = useState("");
+  const [parallaxEnabled, setParallaxEnabled] = useState(false);
   const { state: modules, request: moduleRequest } = useRoomModules(roomName, moduleAdmission, conference.status === "joined");
   const overlays = useSubroomOverlays(roomName, moduleBackgroundToken, modules);
   const roomWidgets=useRoomWidgets(roomName,widgetToken,conference.status==='joined',conference.chatMessages);
@@ -615,6 +617,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
               participants={visibleParticipants}
               layout={modules?.enabled.layout ? modules.layout : undefined}
               onMoveTile={moveTile}
+              parallax={parallaxEnabled ? SAMPLE_PARALLAX : undefined}
             />
           ) : (
             <div className={styles.emptyStage}>
@@ -679,7 +682,14 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
         />
       )}
       <RoomWidgets room={roomName} widgets={roomWidgets.widgets} call={roomWidgets.call} avatarDataUrl={joinDetails.avatarDataUrl}/>
-      {conference.status === "joined" && modules && <RoomModulesPanel state={modules} toggle={toggleModule} />}
+      {conference.status === "joined" && (
+        <RoomModulesPanel
+          state={modules}
+          toggle={toggleModule}
+          parallaxEnabled={parallaxEnabled}
+          onParallaxToggle={() => setParallaxEnabled(enabled => !enabled)}
+        />
+      )}
     </main>
   );
 }

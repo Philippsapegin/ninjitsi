@@ -1,10 +1,12 @@
 "use client";
 
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import type { ParticipantView } from "@/lib/jitsi/types";
 import { useOptimalGrid } from "@/hooks/useOptimalGrid";
 import { useI18n } from "@/lib/i18n";
 import type { LayoutMode, Position } from "@/lib/roomModules";
+import type { ParallaxSettings } from "@/lib/roomParallax";
+import { ParallaxScene, TileProjectionContext } from "./ParallaxScene";
 import { VideoTile } from "./VideoTile";
 import styles from "./VideoGrid.module.css";
 
@@ -19,9 +21,18 @@ interface VideoGridProps {
   participants: ParticipantView[];
   layout?: Record<LayoutMode, Record<number, Position>>;
   onMoveTile?: (mode: LayoutMode, slot: number, position: Position) => void;
+  parallax?: ParallaxSettings;
 }
 
-export function VideoGrid({
+export function VideoGrid({ parallax, ...props }: VideoGridProps) {
+  return (
+    <ParallaxScene settings={parallax}>
+      <VideoLayout {...props} />
+    </ParallaxScene>
+  );
+}
+
+function VideoLayout({
   focusedParticipantId,
   onParticipantClick,
   onParticipantVolumeChange,
@@ -29,8 +40,9 @@ export function VideoGrid({
   participants,
   layout,
   onMoveTile,
-}: VideoGridProps) {
+}: Omit<VideoGridProps, "parallax">) {
   const { tr } = useI18n();
+  const projection = useContext(TileProjectionContext);
   const containerRef = useRef<HTMLDivElement>(null);
   const { columns, gap, tileHeight, tileWidth } = useOptimalGrid(
     containerRef,
@@ -44,7 +56,7 @@ export function VideoGrid({
   );
   const mode = focusedParticipant ? "stage" : "grid";
   const movement = (slot: number) => layout && onMoveTile ? {
-    position: layout[mode][slot], commit: (position: Position) => onMoveTile(mode, slot, position),
+    position: layout[mode][slot], projection, commit: (position: Position) => onMoveTile(mode, slot, position),
   } : undefined;
 
   if (focusedParticipant) {

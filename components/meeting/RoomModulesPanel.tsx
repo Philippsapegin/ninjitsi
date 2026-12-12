@@ -1,6 +1,6 @@
 "use client";
 
-import { GripHorizontal, Move, Network, Radio } from "lucide-react";
+import { GripHorizontal, Layers, Move, Network, Radio } from "lucide-react";
 import { useRef, useState, type PointerEvent } from "react";
 import { useI18n } from "@/lib/i18n";
 import type { ModuleName, RoomModulesState } from "@/lib/roomModules";
@@ -12,12 +12,17 @@ const controls = [
   { id: "subrooms", Icon: Network, label: "Subrooms", ru: "Псевдокомнаты" },
 ] as const;
 
-export function RoomModulesPanel({ state, toggle }: { state: RoomModulesState; toggle: (module: ModuleName) => void }) {
+export function RoomModulesPanel({ state, toggle, parallaxEnabled, onParallaxToggle }: {
+  state: RoomModulesState | null;
+  toggle: (module: ModuleName) => void;
+  parallaxEnabled: boolean;
+  onParallaxToggle: () => void;
+}) {
   const { tr } = useI18n();
   const panel = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; x: number; y: number } | null>(null);
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  const sound = state.sources.main?.status ?? "off";
+  const sound = state?.sources.main?.status ?? "off";
 
   function move(event: PointerEvent<HTMLSpanElement>) {
     const active = drag.current;
@@ -42,7 +47,7 @@ export function RoomModulesPanel({ state, toggle }: { state: RoomModulesState; t
         <GripHorizontal size={13} aria-hidden="true" />
       </span>
       <div className={styles.controls}>
-        {controls.map(({ id, Icon, label, ru }) => {
+        {state && controls.map(({ id, Icon, label, ru }) => {
           const status = id === "soundscape" && state.enabled.soundscape ? sound : state.enabled[id] ? "connected" : "off";
           const description = status === "connected" ? tr("Connected", "Подключено") : status === "connecting"
             ? tr("Connecting", "Подключаем") : status === "unavailable" ? tr("Unavailable", "Недоступно") : tr("Off", "Выключено");
@@ -53,6 +58,18 @@ export function RoomModulesPanel({ state, toggle }: { state: RoomModulesState; t
             <span className={styles.indicator} data-module-status={status} role="status" aria-label={description} title={description} />
           </div>;
         })}
+        <div className={styles.control}>
+          <button
+            aria-label={tr("Parallax", "Параллакс")}
+            aria-pressed={parallaxEnabled}
+            onClick={onParallaxToggle}
+            title={tr("Parallax · only for you", "Параллакс · только у вас")}
+            type="button"
+          >
+            <Layers size={16} aria-hidden="true" />
+          </button>
+          <span aria-hidden="true" className={styles.indicator} data-module-status={parallaxEnabled ? "connected" : "off"} />
+        </div>
       </div>
     </div>
   );
