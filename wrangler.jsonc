@@ -8,7 +8,7 @@
     "binding": "ASSETS",
     "directory": ".open-next/assets",
     "html_handling": "none",
-    "not_found_handling": "single-page-application",
+    "not_found_handling": "none",
     "run_worker_first": true
   }
 }
