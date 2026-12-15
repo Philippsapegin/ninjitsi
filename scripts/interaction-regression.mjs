@@ -79,7 +79,7 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
       conference.emit('PARTICIPANT_PROPERTY_CHANGED');
     }
     class Conference {
-      tracks=[];handlers={};properties={};participants=[];
+      tracks=[];handlers={};properties={};participants=[];chatWire=[];
       constructor(){current=this;}
       on=(e,fn)=>{(this.handlers[e]??=[]).push(fn);};
       emit=(e,...args)=>this.handlers[e]?.forEach(fn=>fn(...args));
@@ -90,7 +90,7 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
         if(initialRemoteAsset) remoteCamera(this,true,initialRemoteAsset);
         this.emit('CONFERENCE_JOINED');
       });
-      leave=async()=>{};sendTextMessage=()=>{};
+      leave=async()=>{};sendTextMessage=text=>this.chatWire.push(text);
       addTrack=async track=>{this.tracks.push(track);this.emit('TRACK_ADDED',track);};
       removeTrack=async track=>{this.tracks=this.tracks.filter(t=>t!==track);};
       replaceTrack=async(old,track)=>{await this.removeTrack(old);await this.addTrack(track);};
@@ -125,6 +125,9 @@ const bundle = await build({ bundle: true, platform: "browser", format: "iife", 
       const [showToasts,setShowToasts]=useState(false);
       const bots=useBotChat('test-room',window.__EVENTS_TOKEN__,c.status==='joined',messages);
       window.__interaction={c,ptt,send:message=>setMessages(old=>[...old,message]),
+        replayRemoteAttachments:()=>{
+          for(const text of current.chatWire.splice(0))current.emit('MESSAGE_RECEIVED','remote',text,Date.now());
+        },
         native:()=>current?.getLocalTracks('audio')[0]?.getTrack(),
         endMic:()=>{current.getLocalTracks('audio')[0].getTrack().stop();current.emit('TRACK_MUTE_CHANGED');},
         microphoneMuted:()=>current.properties.ninjitsiMicrophoneMuted,
@@ -573,6 +576,19 @@ try {
   await chatDraft.press("Enter");
   assert.deepEqual(await page.evaluate(() => window.__lastChatSubmission),["Revised private message",["remote"],undefined]);
 
+  assert.equal(await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    const bytes = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), letter => letter.charCodeAt(0));
+    const image = new File([bytes], "clipboard.png", { type: "image/png" });
+    const sent = await window.__interaction.c.sendChatAttachment(image, [], undefined, {
+      text: "A caption for the pasted image", replyTo: { messageId: "previous", senderName: "Remote", text: "Previous" },
+    });
+    window.__interaction.replayRemoteAttachments();
+    return sent;
+  }), true);
+  await page.waitForFunction(() => window.__interaction.c.chatMessages.some(message => !message.isLocal &&
+    message.attachments?.[0]?.name === "clipboard.png" && message.text === "A caption for the pasted image" && message.replyTo?.messageId === "previous"));
+
   const beforeRejoin = await page.evaluate(async () => {
     const state = window.__interaction;
     await state.c.setAudioMuted(true);
@@ -586,6 +602,7 @@ try {
       state.c.isAudioMuted && state.c.isVideoMuted === cameraMuted;
   }, beforeRejoin);
   assert.equal(await page.evaluate(() => window.__microphoneBeforeRejoin.readyState), "ended");
+  assert.equal(await page.evaluate(() => window.__interaction.c.chatMessages.some(message => message.text === "A caption for the pasted image")), true);
 
   await page.clock.install();
   await page.evaluate(()=>window.__interaction.showToasts(true));
@@ -604,7 +621,7 @@ try {
   await page.evaluate(()=>window.__interaction.showToasts(true));
   await widgetToast.waitFor();
   assert.deepEqual(errors, []);
-  console.log("Passed: PTT, bot chat isolation, room backgrounds, camera recovery, chat scroll retention, in-place rejoin, and timed/dismissible toasts.");
+  console.log("Passed: PTT, bot chat isolation, room backgrounds, camera recovery, chat scroll retention, image captions, in-place rejoin, and timed/dismissible toasts.");
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

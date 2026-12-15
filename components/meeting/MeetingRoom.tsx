@@ -78,6 +78,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const [widgetToken,setWidgetToken]=useState<string|null>(null);
   const [moduleAdmission, setModuleAdmission] = useState<RoomModulesAdmission | null>(null);
   const [audioTelemetryEnabled, setAudioTelemetryEnabled] = useState(false);
+  const [chatMemoryEnabled, setChatMemoryEnabled] = useState(false);
   const [moduleBackgroundToken, setModuleBackgroundToken] = useState<string | null>(null);
   const [moduleNotices, setModuleNotices] = useState<ChatMessage[]>([]);
   const [moduleError, setModuleError] = useState("");
@@ -108,10 +109,10 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const [copied, setCopied] = useState(false);
   const [admissionError, setAdmissionError] = useState("");
   const [isAdmissionBusy, setIsAdmissionBusy] = useState(false);
-  const [roomCheckAttempt, setRoomCheckAttempt] = useState(0);
   const [isRejoinBusy, setIsRejoinBusy] = useState(false);
   const [rejoinError, setRejoinError] = useState("");
   const rejoinRequest = useRef<AbortController | null>(null);
+  const [roomCheckAttempt, setRoomCheckAttempt] = useState(0);
   const [focusedParticipantId, setFocusedParticipantId] = useState<
     string | null
   >(null);
@@ -383,6 +384,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     setWidgetToken(admission.widgetToken ?? null);
     setModuleAdmission(membership);
     setAudioTelemetryEnabled(admission.audioTelemetry === true);
+    setChatMemoryEnabled(admission.chatMemory === true);
     setModuleBackgroundToken(admission.backgroundToken ?? null);
     return {
       roomModuleMember: membership?.id,
@@ -409,9 +411,9 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     }
 
     setAdmissionError("");
+    setRejoinError("");
     setModuleNotices([]);
     setIsAdmissionBusy(true);
-    setRejoinError("");
 
     try {
       const credentials = roomApiEnabled ? await roomCredentials(details) : undefined;
@@ -676,8 +678,10 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
           disabled={conference.status !== "joined" || Boolean(moduleAdmission && !modules)}
           isSendingAttachment={conference.isSendingAttachment}
           messages={chatMessages}
+          memoryAccess={chatMemoryEnabled && moduleAdmission && conference.status === "joined"
+            ? { room: roomName, token: moduleAdmission.token, owner: roomOwnerToken } : undefined}
           onSend={sendChat}
-          onSendAttachment={(file, recipientIds) => conference.sendChatAttachment(file, recipientIds, scopedRecipients(recipientIds))}
+          onSendAttachment={(file, recipientIds, content) => conference.sendChatAttachment(file, recipientIds, scopedRecipients(recipientIds), content)}
           participants={participants}
         />
       </div>

@@ -45,3 +45,9 @@
 .indicator[data-module-status="connected"] { background: var(--accent); }
 .indicator[data-module-status="connecting"] { background: #ffd269; }
 .indicator[data-module-status="unavailable"] { background: #fa8d8d; }
+
+@media (max-width: 1039px) {
+  :has([data-room-chat][data-open="true"]) > .panel {
+    bottom: calc(76px + var(--mobile-room-chat-height, clamp(140px, 32dvh, 320px)));
+  }
+}

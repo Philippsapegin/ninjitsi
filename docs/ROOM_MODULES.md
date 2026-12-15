@@ -43,3 +43,13 @@ The Compose worker mounts the `soundscape-library` volume read-only at `/sounds`
 The video grid or Stage sits on one CSS plane, with three transparent layers behind it and two in front. The viewer's mouse adds tilt to the idle motion. Touch devices use the idle cycle, and the browser's reduced-motion preference makes the scene static. While a tile is being dragged, the view angle holds steady.
 
 The bundled [scene configuration](../lib/roomParallax.ts) accepts an image and position for each decorative layer. `x` and `y` are fractions of the scene's width and height. `z` and `perspective` are fractions of its longest edge, with the video plane at `z = 0`. Pointer and idle amplitudes are in degrees. The idle cycle also exposes its period in seconds and the phase offset for yaw. The configuration and animation run in the viewer's browser.
+
+## Chat memory
+
+Set `NINJITSI_CHAT_MEMORY=1` on a token-protected Nin server to enable chat memory. The room creator can open **Memory** in the existing chat panel and create or connect an archive. An archive can be connected again from a new room. Disconnecting it ends access through that room and preserves the archive.
+
+The archive owner can generate an invitation link. An invitation expires after two days and grants access to one browser. The browser stores its archive credential locally. Opening the room with a different browser or after clearing site data requires a new invitation. A room link grants access to the meeting, while archive invitations grant access to the archive.
+
+The **Meeting** chat is the temporary call chat. The **Memory** view shows named threads and their unread counts. The archive owner can pin threads to the top. Messages and replies sent in a thread are stored in that archive. The experimental release stores text and replies. The image clipboard and file attachments are available in the temporary chat.
+
+Chat history is stored in `chat-memory.sqlite` in the Nin data volume. Stop the web service before taking a filesystem copy of the volume so the database and its write-ahead log are captured together.

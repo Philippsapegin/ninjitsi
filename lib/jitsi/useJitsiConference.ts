@@ -31,6 +31,7 @@ import {
 } from "./videoPolicy";
 import type {
   ChatAttachment,
+  ChatAttachmentContent,
   ChatMessage,
   ChatReplyReference,
   JitsiConferenceLike,
@@ -85,7 +86,8 @@ interface ConferenceController {
     file: File,
     recipientIds?: string[],
     scopedIds?: string[],
-  ) => Promise<void>;
+    content?: ChatAttachmentContent,
+  ) => Promise<boolean>;
   sendChatMessage: (
     text: string,
     recipientIds?: string[],
@@ -99,9 +101,9 @@ interface ConferenceController {
   setVideoBackgroundEnabled: (enabled: boolean) => Promise<void>;
   setBackgroundFocus: (participantId: string | null) => void;
   join: (options: JoinOptions) => Promise<void>;
+  rejoin: (credentials?: Partial<RoomCredentials>) => Promise<void>;
   leave: () => Promise<void>;
   participants: ParticipantView[];
-  rejoin: (credentials?: Partial<RoomCredentials>) => Promise<void>;
   status: MeetingStatus;
   toggleAudio: () => Promise<void>;
   setAudioMuted: (muted: boolean, pushToTalk?: boolean) => Promise<void>;
@@ -153,7 +155,9 @@ type AttachmentWireMessage =
       kind: "start";
       mimeType: string;
       name: string;
+      replyTo?: ChatReplyReference;
       size: number;
+      text?: string;
       totalChunks: number;
     }
   | {
@@ -186,9 +190,11 @@ interface IncomingAttachment {
   name: string;
   recipientIds: string[];
   recipientNames: string[];
+  replyTo?: ChatReplyReference;
   senderId: string;
   senderName: string;
   size: number;
+  text?: string;
   timestamp: number;
   totalChunks: number;
 }
@@ -303,7 +309,9 @@ function normalizeAttachmentWireMessage(
       kind: "start",
       mimeType: payload.mimeType.slice(0, 180),
       name: payload.name.slice(0, 180),
+      replyTo: "replyTo" in payload ? normalizeReplyReference(payload.replyTo) : undefined,
       size: payload.size,
+      text: "text" in payload && typeof payload.text === "string" ? payload.text.slice(0, 4000) : undefined,
       totalChunks: payload.totalChunks,
     };
   }
@@ -2000,11 +2008,13 @@ export function useJitsiConference(roomName: string): ConferenceController {
                       ui("Attachment", "Вложение"),
                     recipientIds,
                     recipientNames,
+                    replyTo: wireMessage.replyTo,
                     senderId: rawSenderId,
                     senderName:
                       sender?.getDisplayName() ||
                       ui("Unnamed participant", "Без имени"),
                     size: wireMessage.size,
+                    text: wireMessage.text,
                     timestamp,
                     totalChunks: wireMessage.totalChunks,
                   });
@@ -2056,9 +2066,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
                       isScoped: transfer.isScoped,
                       recipientIds: transfer.recipientIds,
                       recipientNames: transfer.recipientNames,
+                      replyTo: transfer.replyTo,
                       senderId: rawSenderId,
                       senderName: transfer.senderName,
-                      text: "",
+                      text: transfer.text ?? "",
                       timestamp: transfer.timestamp,
                     },
                   ]);
@@ -3273,7 +3284,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
   );
 
   const sendChatAttachment = useCallback(
-    async (file: File, recipientIds: string[] = [], scopedIds?: string[]) => {
+    async (file: File, recipientIds: string[] = [], scopedIds?: string[], content?: ChatAttachmentContent) => {
       if (file.size > MAX_CHAT_ATTACHMENT_SIZE) {
         setError(
           ui(
@@ -3281,7 +3292,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             "Вложение должно быть не больше 2 МБ.",
           ),
         );
-        return;
+        return false;
       }
 
       const conference = conferenceRef.current;
@@ -3306,7 +3317,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             "Выбранные получатели уже покинули встречу.",
           ),
         );
-        return;
+        return false;
       }
 
       if (
@@ -3327,7 +3338,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
                 "Вложения недоступны в этой сборке Jitsi.",
               ),
         );
-        return;
+        return false;
       }
 
       setError(null);
@@ -3348,7 +3359,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
         };
         const timestamp = Date.now();
 
-        setChatMessages((messages) => [
+        const replyTo = normalizeReplyReference(content?.replyTo);
+        const text = content?.text.trim().slice(0, 4000) ?? "";
+        const publishLocal = () => setChatMessages((messages) => [
           ...messages,
           {
             attachments: [attachment],
@@ -3359,15 +3372,17 @@ export function useJitsiConference(roomName: string): ConferenceController {
             isScoped,
             recipientIds: recipients.map((recipient) => recipient.id),
             recipientNames: recipients.map((recipient) => recipient.name),
+            replyTo,
             senderId: localIdRef.current,
             senderName: localNameRef.current,
-            text: "",
+            text,
             timestamp,
           },
         ]);
 
         if (isDemo || (isScoped && !recipients.length)) {
-          return;
+          publishLocal();
+          return true;
         }
 
         const chunks = Array.from(
@@ -3390,7 +3405,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
             kind: "start",
             mimeType: attachment.mimeType,
             name: attachment.name,
+            replyTo,
             size: attachment.size,
+            ...(text && { text }),
             totalChunks: chunks.length,
           },
           ...chunks.map((data, index) => ({
@@ -3451,6 +3468,8 @@ export function useJitsiConference(roomName: string): ConferenceController {
             }
           }
         }
+        publishLocal();
+        return true;
       } catch {
         setError(
           ui(
@@ -3458,6 +3477,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
             "Не удалось отправить вложение.",
           ),
         );
+        return false;
       } finally {
         setIsSendingAttachment(false);
       }

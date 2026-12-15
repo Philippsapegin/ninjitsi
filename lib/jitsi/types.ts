@@ -160,6 +160,11 @@ export interface ChatReplyReference {
   text: string;
 }
 
+export interface ChatAttachmentContent {
+  text: string;
+  replyTo?: ChatReplyReference;
+}
+
 export interface ChatAttachment {
   dataUrl: string;
   id: string;

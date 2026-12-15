@@ -26,6 +26,7 @@ interface RoomAdmissionResponse extends RoomResponse {
   widgetToken?: string | null;
   modules?: RoomModulesAdmission;
   audioTelemetry?: boolean;
+  chatMemory?: boolean;
 }
 
 export class RoomApiError extends Error {

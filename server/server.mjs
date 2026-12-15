@@ -20,6 +20,7 @@ import { createWidgetApi } from "./widget-api.mjs";
 import { createProfileBackgrounds } from "./profile-backgrounds.mjs";
 import { createRoomModules, createSoundscapeClient } from "./room-modules.mjs";
 import { createAudioTelemetry } from "./audio-telemetry.mjs";
+import { createChatMemory } from "./chat-memory.mjs";
 import {
   CapacityError,
   ConcurrencyGate,
@@ -189,6 +190,7 @@ const widgetApi = createWidgetApi({
 });
 const soundscapeSecret = process.env.NINJITSI_SOUNDSCAPE_SECRET ?? jitsiJwtSecret;
 const audioTelemetryEnabled = parseBoolean(process.env.NINJITSI_AUDIO_TELEMETRY, false);
+const chatMemoryEnabled = jitsiAuthMode === "token" && parseBoolean(process.env.NINJITSI_CHAT_MEMORY, false);
 const roomModules = createRoomModules({
   getRoom: code => rooms.get(code), verifyAdmission: botApi.verifyModulesAdmission, readJsonBody, json, issueJitsiToken,
   soundscape: createSoundscapeClient(process.env.NINJITSI_SOUNDSCAPE_URL,
@@ -413,6 +415,11 @@ async function passwordFields(password) {
 }
 
 const ownerDigest = token => createHash("sha256").update(token).digest();
+function isRoomOwner(room, token) {
+  return jitsiAuthMode === "token" && room && Date.parse(room.expiresAt) > Date.now() &&
+    typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token) && /^[a-f0-9]{64}$/.test(room.ownerTokenHash ?? "") &&
+    timingSafeEqual(ownerDigest(token), Buffer.from(room.ownerTokenHash, "hex"));
+}
 
 async function readJsonBody(request, maxBytes = 8 * 1024) {
   const chunks = [];
@@ -642,9 +649,7 @@ async function handleApi(request, response, pathname) {
     const code = passwordMatch[1];
     const room = rooms.get(code);
     const token = request.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
-    if (jitsiAuthMode !== "token" || !room || Date.parse(room.expiresAt) <= Date.now() ||
-        !token || !/^[a-f0-9]{64}$/.test(room.ownerTokenHash ?? "") ||
-        !timingSafeEqual(ownerDigest(token), Buffer.from(room.ownerTokenHash, "hex"))) {
+    if (!isRoomOwner(room, token)) {
       json(response, 403, localizedError(request,
         "Only this room's creator can change its password.",
         "Сменить пароль может только создатель этой комнаты."));
@@ -812,6 +817,7 @@ async function handleApi(request, response, pathname) {
       jitsiToken: issueJitsiToken(room, body.displayName?.trim() ?? ""),
       modules: botApi.issueModulesAdmission(room, body.displayName?.trim() ?? ""),
       ...(audioTelemetryEnabled && { audioTelemetry: true }),
+      ...(chatMemoryEnabled && { chatMemory: true }),
       room: publicRoom(room),
     });
     return true;
@@ -1010,6 +1016,10 @@ const audioTelemetry = audioTelemetryEnabled ? await createAudioTelemetry({
   filename: join(dataRoot, "audio-telemetry.sqlite"), getRoom: code => rooms.get(code),
   verifyAdmission: botApi.verifyModulesAdmission, readJsonBody, json,
 }) : null;
+const chatMemory = chatMemoryEnabled ? await createChatMemory({
+  filename: join(dataRoot, "chat-memory.sqlite"), getRoom: code => rooms.get(code),
+  verifyAdmission: botApi.verifyModulesAdmission, isRoomOwner, readJsonBody: request => readJsonBody(request, 24 * 1024), json,
+}) : null;
 const profileBackgrounds = await createProfileBackgrounds({
   directory: join(dataRoot, "profile-backgrounds"),
   getRoom: code => rooms.get(code),
@@ -1050,6 +1060,7 @@ const server = createServer(async (request, response) => {
     if (await widgetApi.handle(request, response, url)) return;
     if (await roomModules.handle(request, response, url)) return;
     if (await audioTelemetry?.handle(request, response, url)) return;
+    if (await chatMemory?.handle(request, response, url)) return;
     if (await profileBackgrounds.handle(request, response, url.pathname)) return;
 
     if (await handleApi(request, response, url.pathname)) {
@@ -1084,6 +1095,9 @@ server.requestTimeout = 15_000;
 const cleanupTimer = setInterval(() => {
   try { audioTelemetry?.prune(); } catch (error) {
     console.error("Expired audio telemetry could not be removed:", error.message);
+  }
+  try { chatMemory?.prune(); } catch (error) {
+    console.error("Expired chat memory invitations could not be removed:", error.message);
   }
   if (pruneExpiredRooms()) {
     void persistRooms().catch((error) => {
@@ -1131,6 +1145,7 @@ async function shutdown(signal) {
     process.exitCode = 1;
   });
   audioTelemetry?.close();
+  chatMemory?.close();
   clearTimeout(forcedExit);
 }
 

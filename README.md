@@ -36,6 +36,7 @@ Use the movable module panel after joining. Each module starts off.
 | **Move tiles** | Room | Lets participants move tiles, including the main Stage tile. The grid and Stage have separate arrangements for the current room session. |
 | **Subrooms** | Room | Adds groups with directional audio, video, and public chat rules. Start with `/subroom help`. |
 | **Parallax** | Personal | Tilts the video plane and five transparent layers on pointer movement and a gentle idle cycle. The effect respects reduced-motion settings. |
+| **Chat memory** | Archive | Connects a persistent archive with named threads to the room chat. Access is by archive invitation. |
 
 See the [room modules guide](docs/ROOM_MODULES.md) for subroom commands, Soundscape setup, and the parallax scene configuration.
 

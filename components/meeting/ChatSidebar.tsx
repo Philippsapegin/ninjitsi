@@ -2,14 +2,17 @@
 
 import {
   ChangeEvent,
+  ClipboardEvent,
   DragEvent,
   FormEvent,
+  Fragment,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import {
+  ArrowDown,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -25,11 +28,16 @@ import {
 import { useI18n } from "@/lib/i18n";
 import type {
   ChatAttachment,
+  ChatAttachmentContent,
   ChatMessage,
   ParticipantView,
   ChatReplyReference,
 } from "@/lib/jitsi/types";
+import { MAX_CHAT_ATTACHMENT_SIZE } from "@/lib/jitsi/useJitsiConference";
+import { useChatMemory } from "@/hooks/useChatMemory";
+import { useChatScroll } from "@/hooks/useChatScroll";
 import { playNinjitsiSound } from "@/lib/sounds";
+import { ChatMemoryNavigation, memoryInviteFromUrl } from "./ChatMemoryNavigation";
 import styles from "./ChatSidebar.module.css";
 
 interface ChatSidebarProps {
@@ -44,8 +52,23 @@ interface ChatSidebarProps {
   onSendAttachment: (
     file: File,
     recipientIds?: string[],
-  ) => Promise<void>;
+    content?: ChatAttachmentContent,
+  ) => Promise<void | boolean>;
   participants: ParticipantView[];
+  memoryAccess?: { room: string; token: string; owner: string | null };
+}
+
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
+function ClipboardPreview({ file }: { file: File }) {
+  const image = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    if (image.current) image.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img alt="" ref={image} />;
 }
 
 function initials(name: string) {
@@ -114,13 +137,20 @@ function Attachment({
 export function ChatSidebar({
   disabled,
   isSendingAttachment,
-  messages,
+  messages: liveMessages,
   onSend,
   onSendAttachment,
   participants,
+  memoryAccess,
 }: ChatSidebarProps) {
   const { locale, tr } = useI18n();
-  const [draft, setDraft] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [pendingImages, setPendingImages] = useState<Record<string, File | undefined>>({});
+  const [initialInvite, setInitialInvite] = useState(memoryInviteFromUrl);
+  const [memorySelected, setMemorySelected] = useState(Boolean(initialInvite));
+  const [selectedThread, setSelectedThread] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [composerError, setComposerError] = useState("");
   const [open, setOpen] = useState(true);
   const [dragActive, setDragActive] = useState(false);
   const [recipientMenuOpen, setRecipientMenuOpen] = useState(false);
@@ -128,7 +158,7 @@ export function ChatSidebar({
   const [highlightedMessageId, setHighlightedMessageId] = useState<
     string | null
   >(null);
-  const [replyTo, setReplyTo] = useState<ChatReplyReference | undefined>();
+  const [replies, setReplies] = useState<Record<string, ChatReplyReference | undefined>>({});
   const [resetRecipientsAfterSend, setResetRecipientsAfterSend] =
     useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -137,12 +167,11 @@ export function ChatSidebar({
   const [selectedRecipientIds, setSelectedRecipientIds] = useState<string[]>(
     [],
   );
-  const listRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recipientPickerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const previousMessageCountRef = useRef(messages.length);
-  const followLatestRef = useRef(true);
+  const previousLiveTail = useRef(liveMessages.at(-1)?.id);
+  const lastRead = useRef<{ key: string; seq: number } | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const remoteParticipants = participants.filter(
     (participant) => !participant.isLocal,
@@ -153,27 +182,47 @@ export function ChatSidebar({
   const recipientUnavailable =
     selectedRecipientIds.length > 0 &&
     selectedRecipients.length !== selectedRecipientIds.length;
+  const memory = useChatMemory(memoryAccess?.room ?? "", memoryAccess?.token ?? null, memoryAccess?.owner ?? null, open && memorySelected, selectedThread);
+  const memoryAvailable = Boolean(memoryAccess && (memoryAccess.owner || memory.data?.attached || initialInvite));
+  const showingMemory = memorySelected && memoryAvailable;
+  const inThread = showingMemory && Boolean(memory.thread);
+  const messages = showingMemory ? inThread ? memory.history.messages : EMPTY_MESSAGES : liveMessages;
+  const conversation = inThread ? `memory:${memory.thread?.id}` : "live";
+  const recipientKey = (ids: string[]) => ids.length ? `live:${[...ids].sort().join(",")}` : "live";
+  const draftKey = showingMemory ? conversation : recipientKey(selectedRecipientIds);
+  const draft = drafts[draftKey] ?? "";
+  const replyTo = replies[draftKey];
+  const pendingImage = pendingImages[draftKey];
+  const { listRef, following, onScroll, jumpToLatest, unread, firstUnread } = useChatScroll(conversation, messages, open && (!showingMemory || inThread));
+  const latestMemorySeq = memory.history.messages.at(-1)?.seq;
+  const { markRead } = memory;
 
-  const latestMessageId = messages.at(-1)?.id;
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (open && list && followLatestRef.current) {
-      list.scrollTop = list.scrollHeight;
-    }
-  }, [latestMessageId, open]);
+  function setDraft(value: string, key = draftKey) { setDrafts(current => ({ ...current, [key]: value })); }
+  function setReplyTo(value: ChatReplyReference | undefined, key = draftKey) { setReplies(current => ({ ...current, [key]: value })); }
+  function setPendingImage(value: File | undefined, key = draftKey) { setPendingImages(current => ({ ...current, [key]: value })); }
 
   useEffect(() => {
-    const previousCount = previousMessageCountRef.current;
-    const addedCount = Math.max(0, messages.length - previousCount);
+    if (!open || !inThread || !following || !latestMemorySeq ||
+      (lastRead.current?.key === conversation && lastRead.current.seq >= latestMemorySeq)) return;
+    const marker = { key: conversation, seq: latestMemorySeq };
+    lastRead.current = marker;
+    void markRead(latestMemorySeq).catch(() => {
+      if (lastRead.current === marker) lastRead.current = null;
+    });
+  }, [conversation, following, inThread, latestMemorySeq, markRead, open]);
 
-    previousMessageCountRef.current = messages.length;
-    if (!open && addedCount > 0) {
+  useEffect(() => {
+    const previous = previousLiveTail.current;
+    const oldIndex = liveMessages.findIndex(message => message.id === previous);
+    const addedCount = previous && oldIndex < 0 ? 0 : liveMessages.slice(oldIndex + 1).filter(message => !message.isLocal).length;
+    previousLiveTail.current = liveMessages.at(-1)?.id;
+    if ((!open || showingMemory) && addedCount > 0) {
       setUnreadCount((current) => current + addedCount);
       for (let index = 0; index < addedCount; index += 1) {
         playNinjitsiSound("message");
       }
     }
-  }, [messages, open]);
+  }, [liveMessages, open, showingMemory]);
 
   useEffect(
     () => () => {
@@ -203,25 +252,32 @@ export function ChatSidebar({
       document.removeEventListener("mousedown", closeOnOutsideClick);
   }, [recipientMenuOpen]);
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!draft.trim() || disabled || recipientUnavailable) {
+    if ((!draft.trim() && !pendingImage) || disabled || busy || (!showingMemory && recipientUnavailable)) {
       return;
     }
 
-    onSend(
-      draft,
-      selectedRecipients.map((participant) => participant.id),
-      replyTo,
-    );
-    setDraft("");
-    setReplyTo(undefined);
-    setActiveMessageId(null);
-    if (resetRecipientsAfterSend) {
-      setSelectedRecipientIds([]);
-      setResetRecipientsAfterSend(false);
-    }
+    setBusy(true);
+    setComposerError("");
+    try {
+      const recipients = selectedRecipients.map(participant => participant.id);
+      if (inThread) await memory.send(draft, replyTo?.messageId);
+      else if (pendingImage) {
+        const sent = await onSendAttachment(pendingImage, recipients, { text: draft, replyTo });
+        if (sent === false) return;
+      } else onSend(draft, recipients, replyTo);
+      setDraft("");
+      setPendingImage(undefined);
+      setReplyTo(undefined);
+      setActiveMessageId(null);
+      if (!showingMemory && resetRecipientsAfterSend) {
+        setSelectedRecipientIds([]);
+        setResetRecipientsAfterSend(false);
+      }
+    } catch { setComposerError(tr("Message could not be sent. Try again.", "Сообщение не отправилось. Попробуйте снова.")); }
+    finally { setBusy(false); }
   }
 
   function recallLastMessage() {
@@ -232,15 +288,18 @@ export function ChatSidebar({
     const recipients = message.isPrivate ? message.recipientIds ?? [] : [];
     if (message.isPrivate && !recipients.length) return false;
 
-    setDraft(message.text);
-    setReplyTo(message.replyTo);
-    setSelectedRecipientIds(recipients);
-    setResetRecipientsAfterSend(Boolean(message.isPrivate));
+    const target = inThread ? conversation : recipientKey(recipients);
+    setDraft(message.text, target);
+    setReplyTo(message.replyTo, target);
+    if (!showingMemory) {
+      setSelectedRecipientIds(recipients);
+      setResetRecipientsAfterSend(Boolean(message.isPrivate));
+    }
     return true;
   }
 
   async function sendFiles(files: File[]) {
-    if (disabled || recipientUnavailable || files.length === 0) {
+    if (disabled || showingMemory || recipientUnavailable || files.length === 0) {
       return;
     }
 
@@ -272,12 +331,14 @@ export function ChatSidebar({
       message.attachments?.map((attachment) => attachment.name).join(", ") ||
       tr("Attachment", "Вложение");
 
-    setReplyTo({
+    const quote = {
       messageId: message.id,
       senderName: message.senderName,
       text: (message.text || fallbackText).slice(0, 320),
-    });
-    if (message.isPrivate) {
+    };
+    if (inThread) {
+      setReplyTo(quote);
+    } else if (message.isPrivate) {
       const localParticipantId = participants.find(
         (participant) => participant.isLocal,
       )?.id;
@@ -296,10 +357,13 @@ export function ChatSidebar({
           privateRecipientIds.add(participant.id);
         }
       }
-      setSelectedRecipientIds([...privateRecipientIds]);
+      const recipients = [...privateRecipientIds];
+      setSelectedRecipientIds(recipients);
+      setReplyTo(quote, recipientKey(recipients));
       setResetRecipientsAfterSend(true);
     } else {
       setSelectedRecipientIds([]);
+      setReplyTo(quote, "live");
       setResetRecipientsAfterSend(false);
     }
     setRecipientMenuOpen(false);
@@ -341,7 +405,7 @@ export function ChatSidebar({
     setSelectedRecipientIds([message.senderId]);
     setResetRecipientsAfterSend(true);
     setRecipientMenuOpen(false);
-    setReplyTo(undefined);
+    setReplyTo(undefined, recipientKey([message.senderId]));
     setActiveMessageId(null);
     queueMicrotask(() => textareaRef.current?.focus());
   }
@@ -359,6 +423,20 @@ export function ChatSidebar({
     void sendFiles(Array.from(event.dataTransfer.files));
   }
 
+  function pasteImage(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (showingMemory || disabled || busy) return;
+    const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith("image/")) ??
+      Array.from(event.clipboardData.items).find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
+    if (!image) return;
+    event.preventDefault();
+    if (image.size > MAX_CHAT_ATTACHMENT_SIZE) {
+      setComposerError(tr("Attachments must not exceed 2 MB.", "Вложение должно быть не больше 2 МБ."));
+      return;
+    }
+    setComposerError("");
+    setPendingImage(image);
+  }
+
   return (
     <>
       <aside
@@ -368,7 +446,7 @@ export function ChatSidebar({
         }`}
         onDragEnter={(event) => {
           event.preventDefault();
-          if (!disabled) {
+          if (!disabled && !showingMemory) {
             setDragActive(true);
           }
         }}
@@ -396,7 +474,7 @@ export function ChatSidebar({
         }`}
         onClick={() => {
           setOpen(true);
-          setUnreadCount(0);
+          if (!showingMemory) setUnreadCount(0);
         }}
         type="button"
       >
@@ -418,15 +496,35 @@ export function ChatSidebar({
           </button>
         </header>
 
+        {memoryAvailable && <nav className={styles.chatViews} aria-label={tr("Chat views", "Виды чата")}>
+          <button type="button" aria-pressed={!showingMemory} onClick={() => {
+            setMemorySelected(false); setUnreadCount(0); setComposerError("");
+          }}>{tr("Meeting", "Встреча")}{unreadCount > 0 && <small>{unreadCount}</small>}</button>
+          <button type="button" aria-pressed={showingMemory} onClick={() => {
+            setMemorySelected(true); setRecipientMenuOpen(false); setComposerError("");
+          }}>{tr("Memory", "Память")}</button>
+        </nav>}
+
+        {showingMemory && !inThread ? (
+          <ChatMemoryNavigation memory={memory} canManage={Boolean(memoryAccess?.owner)} initialInvite={initialInvite} onInviteAccepted={() => setInitialInvite("")} onThread={id => {
+            setSelectedThread(id); setActiveMessageId(null); setComposerError("");
+          }} />
+        ) : <>
+        {inThread && <div className={styles.memoryThreadHeader}>
+          <button type="button" aria-label={tr("Back to threads", "Назад к тредам")} onClick={() => {
+            setSelectedThread(null); setActiveMessageId(null); setComposerError("");
+          }}><ArrowLeft size={15} /></button>
+          <div><strong>{memory.thread?.title}</strong><small>{tr("Saved in", "Сохраняется в")} {memory.data?.archive?.title}</small></div>
+          {memory.history.more && <button className={styles.olderMessages} type="button" disabled={busy} onClick={() => {
+            setBusy(true);
+            void memory.loadOlder().catch(() => setComposerError(tr("Could not load messages.", "Не удалось загрузить сообщения."))).finally(() => setBusy(false));
+          }}>{tr("Load older", "Загрузить ещё")}</button>}
+        </div>}
+
         <div
           className={styles.messages}
           data-chat-messages
-          onScroll={({ currentTarget: list }) => {
-            if (open) {
-              followLatestRef.current =
-                list.scrollHeight - list.clientHeight - list.scrollTop <= 32;
-            }
-          }}
+          onScroll={({ currentTarget: list }) => onScroll(list)}
           ref={listRef}
         >
           {messages.length === 0 ? (
@@ -439,7 +537,7 @@ export function ChatSidebar({
                 )}
               </strong>
               <span>
-                {tr(
+                {inThread ? tr("Messages are saved in this thread.", "Сообщения сохраняются в этом треде.") : tr(
                   "Messages and attachments disappear when the meeting closes.",
                   "Сообщения и вложения живут только до закрытия встречи.",
                 )}
@@ -447,6 +545,8 @@ export function ChatSidebar({
             </div>
           ) : (
             messages.map((message) => (
+              <Fragment key={message.id}>
+              {firstUnread === message.id && <div className={styles.unreadMarker}>{tr("New messages", "Новые сообщения")}</div>}
               <article
                 className={[
                   message.isLocal ? styles.localMessage : "",
@@ -460,7 +560,6 @@ export function ChatSidebar({
                 data-chat-highlighted={
                   highlightedMessageId === message.id ? "true" : undefined
                 }
-                key={message.id}
                 onClick={(event) => {
                   if (
                     event.target instanceof Element &&
@@ -542,7 +641,7 @@ export function ChatSidebar({
                       >
                         {tr("Reply", "Ответить")}
                       </button>
-                      {!message.isLocal &&
+                      {!showingMemory && !message.isLocal &&
                         remoteParticipants.some(
                           (participant) =>
                             participant.id === message.senderId,
@@ -558,11 +657,16 @@ export function ChatSidebar({
                   )}
                 </div>
               </article>
+              </Fragment>
             ))
           )}
         </div>
 
-        <form className={styles.compose} onSubmit={submit}>
+        {!following && <button className={styles.jumpLatest} type="button" onClick={jumpToLatest}>
+          <ArrowDown size={14} /> {tr("Jump to latest", "К новым")}{unread > 0 && <small>{unread}</small>}
+        </button>}
+
+        <form className={styles.compose} onSubmit={event => void submit(event)}>
           {replyTo && (
             <div className={styles.replyContext}>
               <div>
@@ -580,7 +684,7 @@ export function ChatSidebar({
               </button>
             </div>
           )}
-          <div className={styles.recipientPicker} ref={recipientPickerRef}>
+          {!showingMemory && <div className={styles.recipientPicker} ref={recipientPickerRef}>
             <button
               aria-expanded={recipientMenuOpen}
               aria-label={tr(
@@ -671,14 +775,21 @@ export function ChatSidebar({
                 })}
               </section>
             )}
-          </div>
+          </div>}
 
-          <div className={styles.composer}>
-            <button
+          {!showingMemory && pendingImage && <div className={styles.clipboardPreview}>
+            <ClipboardPreview file={pendingImage} />
+            <span>{pendingImage.name || tr("Pasted image", "Изображение из буфера")}</span>
+            <button type="button" disabled={busy} aria-label={tr("Remove pasted image", "Убрать вставленное изображение")} onClick={() => setPendingImage(undefined)}><X size={14} /></button>
+          </div>}
+          {composerError && <div className={styles.chatError} role="alert">{composerError}</div>}
+
+          <div className={`${styles.composer} ${showingMemory ? styles.memoryComposer : ""}`}>
+            {!showingMemory && <button
               aria-label={tr("Add attachment", "Добавить вложение")}
               className={styles.attachButton}
               disabled={
-                disabled || recipientUnavailable || isSendingAttachment
+                disabled || recipientUnavailable || isSendingAttachment || busy
               }
               onClick={() => fileInputRef.current?.click()}
               title={tr("Up to 2 MB per file", "До 2 МБ на файл")}
@@ -689,15 +800,16 @@ export function ChatSidebar({
               ) : (
                 <Paperclip size={16} />
               )}
-            </button>
+            </button>}
             <textarea
               aria-label={tr("Chat message", "Сообщение в чат")}
-              disabled={disabled}
+              disabled={disabled || busy}
               maxLength={4000}
               onChange={(event) => setDraft(event.target.value)}
+              onPaste={pasteImage}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
-                if (event.key === "ArrowUp" && !event.currentTarget.value &&
+                if (event.key === "ArrowUp" && !pendingImage && !event.currentTarget.value &&
                     !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey &&
                     recallLastMessage()) {
                   event.preventDefault();
@@ -720,13 +832,14 @@ export function ChatSidebar({
             <button
               aria-label={tr("Send message", "Отправить сообщение")}
               className={styles.sendButton}
-              disabled={disabled || recipientUnavailable || !draft.trim()}
+              disabled={disabled || busy || (!showingMemory && recipientUnavailable) || (!draft.trim() && (showingMemory || !pendingImage))}
               type="submit"
             >
               <Send size={16} />
             </button>
           </div>
         </form>
+        </>}
 
         <input
           className={styles.fileInput}
