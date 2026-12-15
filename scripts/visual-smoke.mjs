@@ -326,7 +326,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByLabel("Your name").fill("Visual Tester");
-  await page.getByRole("button", { name: "Join room" }).click();
+  await page.getByRole("button", { name: "Join room", exact: true }).click();
   const videoTiles = page.locator("[data-video-tile]");
 
   await videoTiles.first().waitFor();
