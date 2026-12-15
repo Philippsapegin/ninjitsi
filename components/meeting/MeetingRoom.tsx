@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Brand } from "@/components/brand/Brand";
 import { useCallTimer } from "@/hooks/useCallTimer";
+import { useAudioTelemetry } from "@/hooks/useAudioTelemetry";
 import { usePushToTalk } from "@/hooks/usePushToTalk";
 import { useBotChat } from "@/hooks/useBotChat";
 import { useRoomWidgets } from "@/hooks/useRoomWidgets";
@@ -76,6 +77,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const [eventsToken, setEventsToken] = useState<string | null>(null);
   const [widgetToken,setWidgetToken]=useState<string|null>(null);
   const [moduleAdmission, setModuleAdmission] = useState<RoomModulesAdmission | null>(null);
+  const [audioTelemetryEnabled, setAudioTelemetryEnabled] = useState(false);
   const [moduleBackgroundToken, setModuleBackgroundToken] = useState<string | null>(null);
   const [moduleNotices, setModuleNotices] = useState<ChatMessage[]>([]);
   const [moduleError, setModuleError] = useState("");
@@ -147,6 +149,11 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     conference.status === "joined" ||
     conference.status === "reconnecting";
   const timer = useCallTimer(callIsActive);
+  const telemetryToken = audioTelemetryEnabled ? moduleAdmission?.token ?? null : null;
+  const markAudioIncident = useAudioTelemetry(roomName, telemetryToken, callIsActive, {
+    status: conference.status, participants: conference.participants,
+    microphoneMuted: conference.isAudioMuted, readTransport: conference.readAudioTransport,
+  });
   useEffect(() => {
     const unlock = () => prepareNinjitsiSounds(conference.audioOutputId);
     document.addEventListener("pointerdown", unlock);
@@ -364,7 +371,6 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     return `${count} ${noun}`;
   }, [participants.length, locale]);
 
-  async function join(details: JoinOptions) {
   useEffect(() => () => rejoinRequest.current?.abort(), []);
 
   async function roomCredentials(details: JoinOptions, rejoinSignal?: AbortSignal) {
@@ -376,6 +382,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     setEventsToken(admission.eventsToken ?? null);
     setWidgetToken(admission.widgetToken ?? null);
     setModuleAdmission(membership);
+    setAudioTelemetryEnabled(admission.audioTelemetry === true);
     setModuleBackgroundToken(admission.backgroundToken ?? null);
     return {
       roomModuleMember: membership?.id,
@@ -393,6 +400,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     };
   }
 
+  async function join(details: JoinOptions) {
     prepareNinjitsiSounds(conference.audioOutputId);
     setJoinDetails(details);
 
@@ -467,13 +475,11 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   }
 
   async function hangup() {
+    rejoinRequest.current?.abort();
     await conference.leave();
     router.push("/");
-    rejoinRequest.current?.abort();
   }
 
-  async function copyLink() {
-    await navigator.clipboard.writeText(window.location.href);
   async function rejoin() {
     if (conference.status !== "joined" || rejoinRequest.current) return;
     const controller = new AbortController();
@@ -493,6 +499,8 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     }
   }
 
+  async function copyLink() {
+    await navigator.clipboard.writeText(window.location.href);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   }
@@ -587,8 +595,6 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
               ? tr("Copied", "Скопировано")
               : tr("Copy link", "Скопировать ссылку")}
           </button>
-          <SettingsPanel
-            audioInputId={conference.audioInputId}
           <button
             aria-label={tr("Rejoin room", "Перезайти в комнату")}
             className={styles.iconButton}
@@ -601,6 +607,8 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
               ? <LoaderCircle aria-hidden="true" className={styles.gateSpinner} size={16} />
               : <RefreshCw aria-hidden="true" size={16} />}
           </button>
+          <SettingsPanel
+            audioInputId={conference.audioInputId}
             audioOutputId={conference.audioOutputId}
             busy={conference.isDeviceSwitchBusy}
             localAudioLevel={conference.localAudioLevel}
@@ -609,6 +617,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
             noiseSuppressionSupported={conference.noiseSuppressionSupported}
             onAudioInputChange={conference.setAudioInputDevice}
             onAudioOutputChange={conference.setAudioOutputDevice}
+            onMarkAudioIncident={telemetryToken && callIsActive ? markAudioIncident : undefined}
             onNoiseSuppressionChange={conference.setNoiseSuppressionEnabled}
             pushToTalkEnabled={ptt.enabled}
             pushToTalkBinding={ptt.binding}

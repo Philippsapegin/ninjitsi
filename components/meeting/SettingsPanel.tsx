@@ -31,6 +31,7 @@ interface SettingsPanelProps {
   noiseSuppressionSupported: boolean;
   onAudioInputChange: (deviceId: string) => Promise<void>;
   onAudioOutputChange: (deviceId: string) => Promise<void>;
+  onMarkAudioIncident?: () => string;
   onNoiseSuppressionChange: (enabled: boolean) => Promise<void>;
   pushToTalkEnabled: boolean;
   pushToTalkBinding: PushToTalkBinding;
@@ -67,6 +68,7 @@ export function SettingsPanel({
   noiseSuppressionSupported,
   onAudioInputChange,
   onAudioOutputChange,
+  onMarkAudioIncident,
   onNoiseSuppressionChange,
   pushToTalkEnabled,
   pushToTalkBinding,
@@ -90,6 +92,8 @@ export function SettingsPanel({
   const [passwordDraft, setPasswordDraft] = useState<string | null>(null);
   const [passwordPending, setPasswordPending] = useState(false);
   const [passwordError, setPasswordError] = useState("");
+  const [audioIncident, setAudioIncident] = useState("");
+  const [audioIncidentCopied, setAudioIncidentCopied] = useState(false);
   const passwordInputId = useId();
   const passwordValue = passwordDraft ?? roomPassword ?? "";
   const passwordEdited = passwordValue !== roomPassword;
@@ -512,6 +516,26 @@ export function SettingsPanel({
           <button className={styles.outputPicker} onClick={downloadAudioDiagnostics} type="button">
             {tr("Save audio diagnostics", "Сохранить диагностику звука")}
           </button>
+          {onMarkAudioIncident && (
+            <div className={styles.audioTelemetry}>
+              <span>{tr("The server keeps audio delivery metrics for up to 48 hours.", "Сервер хранит метрики доставки звука до 48 часов.")}</span>
+              <button className={styles.outputPicker} type="button" onClick={async () => {
+                const marker = onMarkAudioIncident();
+                if (!marker) return;
+                setAudioIncident(marker);
+                setAudioIncidentCopied(false);
+                try {
+                  if (navigator.clipboard) {
+                    await navigator.clipboard.writeText(marker);
+                    setAudioIncidentCopied(true);
+                  }
+                } catch { /* The marker remains selectable when clipboard access is unavailable. */ }
+              }}>{tr("Mark an audio issue", "Отметить сбой звука")}</button>
+              {audioIncident && <input aria-label={tr("Audio issue marker", "Отметка сбоя звука")} readOnly value={audioIncident}
+                onFocus={event => event.currentTarget.select()} />}
+              {audioIncidentCopied && <span role="status">{tr("Marker copied", "Отметка скопирована")}</span>}
+            </div>
+          )}
         </section>
       )}
 

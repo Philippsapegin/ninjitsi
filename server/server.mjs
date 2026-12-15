@@ -19,6 +19,7 @@ import { createBotApi } from "./bot-api.mjs";
 import { createWidgetApi } from "./widget-api.mjs";
 import { createProfileBackgrounds } from "./profile-backgrounds.mjs";
 import { createRoomModules, createSoundscapeClient } from "./room-modules.mjs";
+import { createAudioTelemetry } from "./audio-telemetry.mjs";
 import {
   CapacityError,
   ConcurrencyGate,
@@ -187,6 +188,7 @@ const widgetApi = createWidgetApi({
   getRoom:code=>rooms.get(code),readJsonBody,json,
 });
 const soundscapeSecret = process.env.NINJITSI_SOUNDSCAPE_SECRET ?? jitsiJwtSecret;
+const audioTelemetryEnabled = parseBoolean(process.env.NINJITSI_AUDIO_TELEMETRY, false);
 const roomModules = createRoomModules({
   getRoom: code => rooms.get(code), verifyAdmission: botApi.verifyModulesAdmission, readJsonBody, json, issueJitsiToken,
   soundscape: createSoundscapeClient(process.env.NINJITSI_SOUNDSCAPE_URL,
@@ -412,14 +414,14 @@ async function passwordFields(password) {
 
 const ownerDigest = token => createHash("sha256").update(token).digest();
 
-async function readJsonBody(request) {
+async function readJsonBody(request, maxBytes = 8 * 1024) {
   const chunks = [];
   let size = 0;
 
   for await (const chunk of request) {
     size += chunk.length;
 
-    if (size > 8 * 1024) {
+    if (size > maxBytes) {
       throw new Error("request-too-large");
     }
 
@@ -809,6 +811,7 @@ async function handleApi(request, response, pathname) {
       widgetToken: widgetApi.enabled ? botApi.issueWidgetAdmission(room,body.displayName?.trim()??'') : null,
       jitsiToken: issueJitsiToken(room, body.displayName?.trim() ?? ""),
       modules: botApi.issueModulesAdmission(room, body.displayName?.trim() ?? ""),
+      ...(audioTelemetryEnabled && { audioTelemetry: true }),
       room: publicRoom(room),
     });
     return true;
@@ -1003,6 +1006,10 @@ async function handleStatic(request, response, pathname) {
 }
 
 await loadRooms();
+const audioTelemetry = audioTelemetryEnabled ? await createAudioTelemetry({
+  filename: join(dataRoot, "audio-telemetry.sqlite"), getRoom: code => rooms.get(code),
+  verifyAdmission: botApi.verifyModulesAdmission, readJsonBody, json,
+}) : null;
 const profileBackgrounds = await createProfileBackgrounds({
   directory: join(dataRoot, "profile-backgrounds"),
   getRoom: code => rooms.get(code),
@@ -1042,6 +1049,7 @@ const server = createServer(async (request, response) => {
     if (await botApi.handle(request, response, url)) return;
     if (await widgetApi.handle(request, response, url)) return;
     if (await roomModules.handle(request, response, url)) return;
+    if (await audioTelemetry?.handle(request, response, url)) return;
     if (await profileBackgrounds.handle(request, response, url.pathname)) return;
 
     if (await handleApi(request, response, url.pathname)) {
@@ -1074,6 +1082,9 @@ server.maxRequestsPerSocket = 1_000;
 server.requestTimeout = 15_000;
 
 const cleanupTimer = setInterval(() => {
+  try { audioTelemetry?.prune(); } catch (error) {
+    console.error("Expired audio telemetry could not be removed:", error.message);
+  }
   if (pruneExpiredRooms()) {
     void persistRooms().catch((error) => {
       console.error(`Expired rooms could not be persisted: ${error.message}`);
@@ -1119,6 +1130,7 @@ async function shutdown(signal) {
     console.error(`Final room registry write failed: ${error.message}`);
     process.exitCode = 1;
   });
+  audioTelemetry?.close();
   clearTimeout(forcedExit);
 }
 

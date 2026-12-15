@@ -645,6 +645,18 @@ sudo docker compose logs -f --tail=100 web prosody jicofo jvb
 
 Monitor `https://call.example.com/api/health`, Docker container health, disk usage, RAM, and UDP/JVB reachability from an external monitoring system. Application health alone cannot prove that media traversal works.
 
+### Audio delivery telemetry
+
+Set `NINJITSI_AUDIO_TELEMETRY=1` and recreate the `web` service to collect audio diagnostics from admitted browsers. Reports sample each browser's incoming audio about every eight seconds. They include technical endpoint and track identifiers, mute state, RTP counters, playback mode, and whether the active connection uses P2P or Jitsi Videobridge. The collector stores no audio, chat text, display names, SDP, or network addresses.
+
+During a fault, open **Settings → Mark an audio issue**. The marker contains the room, elapsed call time, browser session ID, and UTC time. Use it to compare the affected listener and other receivers around the same time.
+
+```bash
+sudo docker compose exec -T web node server/audio-telemetry-report.mjs ROOM MINUTE BROWSER_SESSION
+```
+
+The minute and browser session filters are optional. When both are supplied, the report uses that session to locate the timestamp and includes other listeners in the same time window. `receiverStats: missing` means the browser reported no matching inbound RTP stats for the track in that sample. Rows are stored in the Nin data volume in `audio-telemetry.sqlite`. The service retains up to 48 hours and 50,000 reports. Access to the report command requires server access.
+
 ### Backup and restore
 
 The room registry is stored in the `ninjitsi_ninjitsi-data` volume. Chat and attachments are conference-only and are not backed up.

@@ -5,7 +5,7 @@ import type { JitsiTrackLike } from "@/lib/jitsi/types";
 import { createVideoHealthMonitor } from "@/lib/jitsi/videoHealth";
 import { VIDEO_RECOVERY_EVENT } from "@/lib/jitsi/videoPolicy";
 import { getMeetingAudioContext } from "@/lib/audioContext";
-import { recordAudioDiagnostic } from "@/lib/jitsi/audioDiagnostics";
+import { diagnosticAudioTrackId, recordAudioDiagnostic } from "@/lib/jitsi/audioDiagnostics";
 
 interface VideoTrackProps {
   isLocal: boolean;
@@ -141,6 +141,8 @@ export function AudioTrack({
     let context: AudioContext | null = null;
     let attached = false;
     let starting = false;
+    const trackId = diagnosticAudioTrackId(track);
+    const record = (values: Record<string, unknown>) => recordAudioDiagnostic(participantId, { trackId, ...values });
 
     // Chromium does not feed a remote WebRTC track into Web Audio until a
     // media element consumes the ORIGINAL track. Playing the processed stream
@@ -279,7 +281,7 @@ export function AudioTrack({
     const retry = () => { void start(); };
     const repair = (event: Event) => {
       if ((event as CustomEvent<{ participantId: string }>).detail?.participantId !== participantId || starting) return;
-      recordAudioDiagnostic(participantId, { action: "manual-direct-playback" });
+      record({ action: "manual-direct-playback" });
       outputModeRef.current = "element";
       if (attached) track.detach(element);
       attached = false;
@@ -307,8 +309,10 @@ export function AudioTrack({
         readingStats = true;
         void readReceiverStats(nativeTrack).then(report => {
           if (cancelled) return;
+          let found = false;
           report?.forEach(stat => {
             if (stat.type !== "inbound-rtp" || (stat.kind ?? stat.mediaType) !== "audio") return;
+            found = true;
             analyser?.getFloatTimeDomainData(graphSamples);
             const graphPeak = Math.max(...graphSamples.map(Math.abs));
             const energy = typeof stat.totalAudioEnergy === "number" ? stat.totalAudioEnergy : 0;
@@ -317,10 +321,11 @@ export function AudioTrack({
               !nativeTrack.muted && !track.isMuted() && !element.paused;
             silentGraphSamples = graphSilent ? silentGraphSamples + 1 : 0;
             previousEnergy = energy;
-            recordAudioDiagnostic(participantId, {
+            record({
+              receiverStats: "inbound", ssrc: stat.ssrc,
               packetsReceived: stat.packetsReceived, packetsLost: stat.packetsLost,
               bytesReceived: stat.bytesReceived, totalAudioEnergy: stat.totalAudioEnergy,
-              concealedSamples: stat.concealedSamples, jitter: stat.jitter,
+              totalSamplesDuration: stat.totalSamplesDuration, concealedSamples: stat.concealedSamples, jitter: stat.jitter,
               graphPeak, sourcePaused: element.paused, outputPaused: output.paused,
               context: context?.state, nativeMuted: nativeTrack.muted,
               trackState: nativeTrack.readyState, signalledMuted: track.isMuted(),
@@ -330,12 +335,15 @@ export function AudioTrack({
             // local playback fault. Direct playback leaves the RTP path intact.
             if (silentGraphSamples >= 4 && !starting) {
               silentGraphSamples = 0;
+              record({ action: "automatic-direct-playback" });
               void fallback().catch(() => { onPlaybackBlockedRef.current?.(true); });
             }
           });
-        }).catch(() => undefined).finally(() => { readingStats = false; });
+          if (!found) record({ receiverStats: "missing" });
+        }).catch(() => { if (!cancelled) record({ receiverStats: "missing" }); }).finally(() => { readingStats = false; });
       }
-      recordAudioDiagnostic(participantId, {
+      record({
+        ...(!nativeTrack && { receiverStats: "missing" }),
         sourcePaused: element.paused, outputPaused: output.paused,
         context: context?.state, nativeMuted: nativeTrack?.muted,
         trackState: nativeTrack?.readyState, signalledMuted: track.isMuted?.(),
@@ -355,6 +363,7 @@ export function AudioTrack({
         (outputModeRef.current === "webaudio" && (output.paused || context?.state !== "running"));
       if ((broken || now - stalledAt > 12_000) && now - lastRepair > 15_000) {
         lastRepair = now;
+        record({ action: "playback-retry" });
         element.dataset.audioRecovery = String(Number(element.dataset.audioRecovery ?? 0) + 1);
         console.warn("Repairing remote audio playback", {
           participantId, sourcePaused: element.paused, outputPaused: output.paused,

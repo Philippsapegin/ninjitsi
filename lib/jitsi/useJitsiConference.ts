@@ -60,9 +60,9 @@ export interface JoinOptions {
   videoBackgroundRevision: string;
 }
 
-interface ConferenceController {
 type RoomCredentials = Pick<JoinOptions, "backgroundToken" | "jitsiToken" | "password" | "refreshBackgroundToken" | "roomModuleMember">;
 
+interface ConferenceController {
   audioInputId: string;
   audioOutputId: string;
   chatMessages: ChatMessage[];
@@ -106,6 +106,7 @@ type RoomCredentials = Pick<JoinOptions, "backgroundToken" | "jitsiToken" | "pas
   toggleAudio: () => Promise<void>;
   setAudioMuted: (muted: boolean, pushToTalk?: boolean) => Promise<void>;
   readAudioReceiverStats: (track: MediaStreamTrack) => Promise<RTCStatsReport | undefined>;
+  readAudioTransport: () => "p2p" | "jvb" | "unknown";
   toggleScreenShare: () => Promise<void>;
   toggleVideo: () => Promise<void>;
   videoInputId: string;
@@ -1545,13 +1546,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
         return;
       }
 
-      const delay = Math.min(
-        MAX_RECONNECT_DELAY,
-        1_000 * 2 ** Math.min(reconnectAttemptRef.current, 4),
-      );
-
-      reconnectAttemptRef.current += 1;
-      reconnectTimerRef.current = window.setTimeout(() => {
       const options = lastJoinOptionsRef.current;
       if (rejoin) {
         setIsScreenSharing(false);
@@ -1560,6 +1554,13 @@ export function useJitsiConference(roomName: string): ConferenceController {
         return;
       }
 
+      const delay = Math.min(
+        MAX_RECONNECT_DELAY,
+        1_000 * 2 ** Math.min(reconnectAttemptRef.current, 4),
+      );
+
+      reconnectAttemptRef.current += 1;
+      reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = null;
         reconnectInProgressRef.current = false;
 
@@ -2536,6 +2537,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
     joinRef.current = join;
   }, [join]);
 
+  const rejoin = useCallback((credentials: Partial<RoomCredentials> = {}) =>
+    scheduleFullReconnect({ credentials, cameraMuted: isVideoMuted }), [isVideoMuted, scheduleFullReconnect]);
+
   const applyAudioMuted = useCallback(async (muted: boolean) => {
     if (isDemo) {
       setIsAudioMuted(muted);
@@ -2546,9 +2550,6 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
     const conference = conferenceRef.current;
     const library = libraryRef.current;
-
-  const rejoin = useCallback((credentials: Partial<RoomCredentials> = {}) =>
-    scheduleFullReconnect({ credentials, cameraMuted: isVideoMuted }), [isVideoMuted, scheduleFullReconnect]);
 
     if (!conference || !library) {
       return;
@@ -3529,6 +3530,10 @@ export function useJitsiConference(roomName: string): ConferenceController {
     const receiver = conferenceRef.current?.getActivePeerConnection?.()?.findReceiverForTrack?.(track);
     return receiver?.getStats();
   }, []);
+  const readAudioTransport = useCallback(() => {
+    const p2p = conferenceRef.current?.getActivePeerConnection?.()?.isP2P;
+    return p2p === true ? "p2p" : p2p === false ? "jvb" : "unknown";
+  }, []);
 
   return {
     audioInputId,
@@ -3557,12 +3562,14 @@ export function useJitsiConference(roomName: string): ConferenceController {
     setVideoBackgroundEnabled,
     setVideoInputDevice,
     join,
+    rejoin,
     leave,
     participants,
     status,
     toggleAudio,
     setAudioMuted,
     readAudioReceiverStats,
+    readAudioTransport,
     toggleScreenShare,
     toggleVideo,
     videoInputId,
@@ -3571,4 +3578,3 @@ export function useJitsiConference(roomName: string): ConferenceController {
     setBackgroundFocus,
   };
 }
-    rejoin,

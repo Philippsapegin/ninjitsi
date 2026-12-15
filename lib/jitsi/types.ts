@@ -38,6 +38,7 @@ export interface JitsiParticipantLike {
 
 export interface JitsiConferenceLike {
   getActivePeerConnection?: () => {
+    isP2P?: boolean;
     findReceiverForTrack?: (track: MediaStreamTrack) => RTCRtpReceiver | undefined;
   } | null;
   addTrack: (track: JitsiTrackLike) => Promise<void>;

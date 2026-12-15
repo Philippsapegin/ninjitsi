@@ -573,10 +573,6 @@ try {
   await chatDraft.press("Enter");
   assert.deepEqual(await page.evaluate(() => window.__lastChatSubmission),["Revised private message",["remote"],undefined]);
 
-  await page.clock.install();
-  await page.evaluate(()=>window.__interaction.showToasts(true));
-  const widgetToast=page.getByRole("button",{name:/Widget request failed.*Dismiss notification/});
-
   const beforeRejoin = await page.evaluate(async () => {
     const state = window.__interaction;
     await state.c.setAudioMuted(true);
@@ -591,6 +587,9 @@ try {
   }, beforeRejoin);
   assert.equal(await page.evaluate(() => window.__microphoneBeforeRejoin.readyState), "ended");
 
+  await page.clock.install();
+  await page.evaluate(()=>window.__interaction.showToasts(true));
+  const widgetToast=page.getByRole("button",{name:/Widget request failed.*Dismiss notification/});
   const botToast=page.getByRole("button",{name:/Bot connection unavailable.*Dismiss notification/});
   const reconnectToast=page.getByRole("button",{name:/Reconnecting to the room.*Dismiss notification/});
   for(const toast of [widgetToast,botToast,reconnectToast])await toast.waitFor();
