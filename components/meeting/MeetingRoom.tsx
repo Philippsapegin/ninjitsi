@@ -107,6 +107,9 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   const [admissionError, setAdmissionError] = useState("");
   const [isAdmissionBusy, setIsAdmissionBusy] = useState(false);
   const [roomCheckAttempt, setRoomCheckAttempt] = useState(0);
+  const [isRejoinBusy, setIsRejoinBusy] = useState(false);
+  const [rejoinError, setRejoinError] = useState("");
+  const rejoinRequest = useRef<AbortController | null>(null);
   const [focusedParticipantId, setFocusedParticipantId] = useState<
     string | null
   >(null);
@@ -362,6 +365,34 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   }, [participants.length, locale]);
 
   async function join(details: JoinOptions) {
+  useEffect(() => () => rejoinRequest.current?.abort(), []);
+
+  async function roomCredentials(details: JoinOptions, rejoinSignal?: AbortSignal) {
+    const admission = await authorizeRoom(roomName, details.password, details.displayName, rejoinSignal);
+    rejoinSignal?.throwIfAborted();
+    // Keep the room member on a manual rejoin so subroom membership survives.
+    const membership = (rejoinSignal && moduleAdmission) || admission.modules || null;
+    setProtectedRoom(admission.room.passwordRequired);
+    setEventsToken(admission.eventsToken ?? null);
+    setWidgetToken(admission.widgetToken ?? null);
+    setModuleAdmission(membership);
+    setModuleBackgroundToken(admission.backgroundToken ?? null);
+    return {
+      roomModuleMember: membership?.id,
+      backgroundToken: admission.backgroundToken,
+      refreshBackgroundToken: async (signal: AbortSignal) => {
+        try {
+          return (await authorizeRoom(roomName, details.password, details.displayName, signal)).backgroundToken;
+        } catch (error) {
+          if (error instanceof RoomApiError && [401, 403, 404].includes(error.status)) return null;
+          throw error;
+        }
+      },
+      password: admission.room.passwordManagedByNin ? "" : details.password,
+      jitsiToken: admission.jitsiToken,
+    };
+  }
+
     prepareNinjitsiSounds(conference.audioOutputId);
     setJoinDetails(details);
 
@@ -372,38 +403,11 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
     setAdmissionError("");
     setModuleNotices([]);
     setIsAdmissionBusy(true);
+    setRejoinError("");
 
     try {
-      if (roomApiEnabled) {
-        const admission = await authorizeRoom(
-          roomName,
-          details.password,
-          details.displayName,
-        );
-
-        setProtectedRoom(admission.room.passwordRequired);
-        setEventsToken(admission.eventsToken ?? null);
-        setWidgetToken(admission.widgetToken??null);
-        setModuleAdmission(admission.modules ?? null);
-        setModuleBackgroundToken(admission.backgroundToken ?? null);
-        await conference.join({
-          ...details,
-          roomModuleMember: admission.modules?.id,
-          backgroundToken: admission.backgroundToken,
-          refreshBackgroundToken: async (signal) => {
-            try {
-              return (await authorizeRoom(roomName, details.password, details.displayName, signal)).backgroundToken;
-            } catch (error) {
-              if (error instanceof RoomApiError && [401, 403, 404].includes(error.status)) return null;
-              throw error;
-            }
-          },
-          password: admission.room.passwordManagedByNin ? "" : details.password,
-          jitsiToken: admission.jitsiToken,
-        });
-      } else {
-        await conference.join(details);
-      }
+      const credentials = roomApiEnabled ? await roomCredentials(details) : undefined;
+      await conference.join({ ...details, ...credentials });
     } catch (caughtError) {
       setAdmissionError(
         caughtError instanceof RoomApiError
@@ -465,10 +469,30 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
   async function hangup() {
     await conference.leave();
     router.push("/");
+    rejoinRequest.current?.abort();
   }
 
   async function copyLink() {
     await navigator.clipboard.writeText(window.location.href);
+  async function rejoin() {
+    if (conference.status !== "joined" || rejoinRequest.current) return;
+    const controller = new AbortController();
+    rejoinRequest.current = controller;
+    setIsRejoinBusy(true);
+    setRejoinError("");
+    prepareNinjitsiSounds(conference.audioOutputId);
+    try {
+      const credentials = roomApiEnabled ? await roomCredentials(joinDetails, controller.signal) : undefined;
+      if (!controller.signal.aborted) await conference.rejoin(credentials);
+    } catch (error) {
+      if (!controller.signal.aborted) setRejoinError(error instanceof RoomApiError ? error.message :
+        tr("Could not rejoin the room.", "Не удалось перезайти в комнату."));
+    } finally {
+      rejoinRequest.current = null;
+      if (!controller.signal.aborted) setIsRejoinBusy(false);
+    }
+  }
+
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   }
@@ -565,6 +589,18 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
           </button>
           <SettingsPanel
             audioInputId={conference.audioInputId}
+          <button
+            aria-label={tr("Rejoin room", "Перезайти в комнату")}
+            className={styles.iconButton}
+            disabled={conference.status !== "joined" || isRejoinBusy}
+            onClick={() => void rejoin()}
+            title={tr("Rejoin room", "Перезайти в комнату")}
+            type="button"
+          >
+            {isRejoinBusy || conference.status === "reconnecting"
+              ? <LoaderCircle aria-hidden="true" className={styles.gateSpinner} size={16} />
+              : <RefreshCw aria-hidden="true" size={16} />}
+          </button>
             audioOutputId={conference.audioOutputId}
             busy={conference.isDeviceSwitchBusy}
             localAudioLevel={conference.localAudioLevel}
@@ -664,7 +700,7 @@ export function MeetingRoom({ roomName }: MeetingRoomProps) {
       />
 
       <MeetingToasts
-        conferenceError={conference.status === "joined" ? conference.error : null}
+        conferenceError={conference.status === "joined" ? rejoinError || conference.error : null}
         widgetError={conference.status === "joined" ? moduleError || roomWidgets.error : undefined}
         botUnavailable={conference.status === "joined" && botChat.unavailable}
         reconnecting={conference.status === "reconnecting"}

@@ -576,8 +576,23 @@ try {
   await page.clock.install();
   await page.evaluate(()=>window.__interaction.showToasts(true));
   const widgetToast=page.getByRole("button",{name:/Widget request failed.*Dismiss notification/});
+
+  const beforeRejoin = await page.evaluate(async () => {
+    const state = window.__interaction;
+    await state.c.setAudioMuted(true);
+    window.__microphoneBeforeRejoin = state.native();
+    return { microphone: state.native().id, cameraMuted: state.c.isVideoMuted };
+  });
+  await page.evaluate(() => window.__interaction.c.rejoin());
+  await page.waitForFunction(({ microphone, cameraMuted }) => {
+    const state = window.__interaction;
+    return state.c.status === "joined" && state.native()?.id !== microphone && state.native()?.readyState === "live" &&
+      state.c.isAudioMuted && state.c.isVideoMuted === cameraMuted;
+  }, beforeRejoin);
+  assert.equal(await page.evaluate(() => window.__microphoneBeforeRejoin.readyState), "ended");
+
   const botToast=page.getByRole("button",{name:/Bot connection unavailable.*Dismiss notification/});
-  const reconnectToast=page.getByRole("button",{name:/Connection interrupted.*Dismiss notification/});
+  const reconnectToast=page.getByRole("button",{name:/Reconnecting to the room.*Dismiss notification/});
   for(const toast of [widgetToast,botToast,reconnectToast])await toast.waitFor();
   await widgetToast.click();
   await widgetToast.waitFor({state:"hidden"});
@@ -590,7 +605,7 @@ try {
   await page.evaluate(()=>window.__interaction.showToasts(true));
   await widgetToast.waitFor();
   assert.deepEqual(errors, []);
-  console.log("Passed: PTT, bot chat isolation, room backgrounds with retries and late joining, camera recovery and permission denial, chat scroll retention, and timed/dismissible toasts.");
+  console.log("Passed: PTT, bot chat isolation, room backgrounds, camera recovery, chat scroll retention, in-place rejoin, and timed/dismissible toasts.");
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

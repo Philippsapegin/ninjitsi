@@ -56,8 +56,8 @@ export function MeetingToasts({ conferenceError, widgetError, botUnavailable, re
       )}
       {reconnecting && (
         <Toast reconnecting icon={<WifiOff aria-hidden size={15} />} message={tr(
-          "Connection interrupted. Reconnecting…",
-          "Связь прервалась. Восстанавливаем…",
+          "Reconnecting to the room…",
+          "Переподключаемся к комнате…",
         )} />
       )}
     </div>

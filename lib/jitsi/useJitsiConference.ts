@@ -61,6 +61,8 @@ export interface JoinOptions {
 }
 
 interface ConferenceController {
+type RoomCredentials = Pick<JoinOptions, "backgroundToken" | "jitsiToken" | "password" | "refreshBackgroundToken" | "roomModuleMember">;
+
   audioInputId: string;
   audioOutputId: string;
   chatMessages: ChatMessage[];
@@ -99,6 +101,7 @@ interface ConferenceController {
   join: (options: JoinOptions) => Promise<void>;
   leave: () => Promise<void>;
   participants: ParticipantView[];
+  rejoin: (credentials?: Partial<RoomCredentials>) => Promise<void>;
   status: MeetingStatus;
   toggleAudio: () => Promise<void>;
   setAudioMuted: (muted: boolean, pushToTalk?: boolean) => Promise<void>;
@@ -1500,7 +1503,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
   }, [disposeCamera, setMediaBusy]);
 
   const scheduleFullReconnect = useCallback(
-    async () => {
+    async (rejoin?: { credentials: Partial<RoomCredentials>; cameraMuted: boolean }) => {
       if (
         intentionalLeaveRef.current ||
         reconnectInProgressRef.current ||
@@ -1519,13 +1522,16 @@ export function useJitsiConference(roomName: string): ConferenceController {
           track.getVideoType?.() !== "desktop",
       );
 
-      if (currentTracks.length > 0 || cameraOffIntentRef.current) {
+      if (rejoin || currentTracks.length > 0 || cameraOffIntentRef.current) {
+        const startAudioMuted = currentTracks.length > 0
+          ? !currentAudio || currentAudio.isMuted()
+          : lastJoinOptionsRef.current.startAudioMuted;
         lastJoinOptionsRef.current = {
           ...lastJoinOptionsRef.current,
-          startAudioMuted: currentTracks.length > 0
-            ? !currentAudio || currentAudio.isMuted()
-            : lastJoinOptionsRef.current.startAudioMuted,
-          startVideoMuted: cameraOffIntentRef.current || !currentCamera || currentCamera.isMuted(),
+          ...rejoin?.credentials,
+          startAudioMuted: rejoin ? audioIntentRef.current ?? startAudioMuted : startAudioMuted,
+          startVideoMuted: rejoin && isDemo ? rejoin.cameraMuted
+            : cameraOffIntentRef.current || !currentCamera || currentCamera.isMuted(),
         };
       }
       reconnectInProgressRef.current = true;
@@ -1543,10 +1549,17 @@ export function useJitsiConference(roomName: string): ConferenceController {
         MAX_RECONNECT_DELAY,
         1_000 * 2 ** Math.min(reconnectAttemptRef.current, 4),
       );
-      const options = lastJoinOptionsRef.current;
 
       reconnectAttemptRef.current += 1;
       reconnectTimerRef.current = window.setTimeout(() => {
+      const options = lastJoinOptionsRef.current;
+      if (rejoin) {
+        setIsScreenSharing(false);
+        reconnectInProgressRef.current = false;
+        if (options) await joinRef.current?.(options);
+        return;
+      }
+
         reconnectTimerRef.current = null;
         reconnectInProgressRef.current = false;
 
@@ -1555,7 +1568,7 @@ export function useJitsiConference(roomName: string): ConferenceController {
         }
       }, delay);
     },
-    [teardown],
+    [isDemo, teardown],
   );
 
   const join = useCallback(
@@ -2533,6 +2546,9 @@ export function useJitsiConference(roomName: string): ConferenceController {
 
     const conference = conferenceRef.current;
     const library = libraryRef.current;
+
+  const rejoin = useCallback((credentials: Partial<RoomCredentials> = {}) =>
+    scheduleFullReconnect({ credentials, cameraMuted: isVideoMuted }), [isVideoMuted, scheduleFullReconnect]);
 
     if (!conference || !library) {
       return;
@@ -3555,3 +3571,4 @@ export function useJitsiConference(roomName: string): ConferenceController {
     setBackgroundFocus,
   };
 }
+    rejoin,

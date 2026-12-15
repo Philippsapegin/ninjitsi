@@ -154,9 +154,14 @@
     background 150ms ease;
 }
 
-.headerActions > button:hover {
+.headerActions > button:enabled:hover {
   color: var(--accent);
   background: var(--surface-soft);
+}
+
+.headerActions > button:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
 
 .headerActions > button.iconButton {
