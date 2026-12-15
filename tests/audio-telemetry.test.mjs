@@ -25,8 +25,9 @@ test("audio telemetry verifies room admission, records only technical fields, co
   const token = bot.issueModulesAdmission(getRoom("first-room"), "Example Listener").token;
   const otherRoomToken = bot.issueModulesAdmission(getRoom("second-room"), "Example Listener").token;
   const session = randomUUID();
+  const trackId = randomUUID();
   const body = { session, elapsed: 245, receiver: "browser-a", browser: "firefox", transport: "jvb", status: "joined", marker: true,
-    sdp: "unwanted sdp", peers: [{ id: "speaker-b", displayName: "Example Speaker", tracks: [{ id: "audio-leg", packetsReceived: 120,
+    sdp: "unwanted sdp", peers: [{ id: "speaker-b", displayName: "Example Speaker", tracks: [{ id: `{${trackId}}`, packetsReceived: 120,
       totalAudioEnergy: 2, receiverStats: "inbound", mode: "webaudio", text: "unwanted message", dataUrl: "unwanted content" }] },
     { id: "speaker-c", tracks: [] }] };
 
@@ -51,6 +52,7 @@ test("audio telemetry verifies room admission, records only technical fields, co
       assert.equal(row.room, audioRoomKey("first-room"));
       assert.doesNotMatch(row.payload, /Example|unwanted|dataUrl|sdp/);
       const decoded = JSON.parse(row.payload);
+      assert.equal(decoded.peers[0].tracks[0].id, trackId);
       assert.equal(decoded.peers[0].tracks[0].packetsReceived, 120);
       assert.deepEqual(decoded.peers[1].tracks, []);
       const report = execFileSync(process.execPath, ["server/audio-telemetry-report.mjs", "first-room", "4", session],

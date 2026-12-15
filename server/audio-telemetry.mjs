@@ -4,6 +4,7 @@ import { SlidingWindowRateLimiter } from "./security.mjs";
 const ROUTE = /^\/api\/v1\/rooms\/([a-z0-9-]{1,80})\/audio-telemetry$/;
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 const SESSION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const BRACED_TRACK_ID = /^\{([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\}$/i;
 const RETENTION_MS = 48 * 60 * 60 * 1000;
 const MAX_ROWS = 50_000;
 const MAX_PEERS = 64;
@@ -24,8 +25,10 @@ const validId = value => typeof value === "string" && ID.test(value);
 const oneOf = (value, allowed, fallback) => allowed.includes(value) ? value : fallback;
 
 function sanitizeTrack(track) {
-  if (!validId(track?.id)) return null;
-  const result = { id: track.id };
+  // Firefox exposes native media track UUIDs with braces.
+  const id = typeof track?.id === "string" ? track.id.replace(BRACED_TRACK_ID, "$1") : null;
+  if (!validId(id)) return null;
+  const result = { id };
   for (const key of NUMBERS) {
     const value = track[key];
     if (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER) result[key] = value;
